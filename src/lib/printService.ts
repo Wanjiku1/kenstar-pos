@@ -1,4 +1,9 @@
-export const printReceipt = (saleData: any, cart: any[], total: number, staffId: string = "Admin") => {
+export const printReceipt = (
+  saleData: any,
+  cart: any[],
+  total: number,
+  staffId: string = "Admin"
+) => {
   if (typeof window === "undefined") return;
 
   const receiptWindow = window.open('', '_blank', 'width=400,height=800');
@@ -14,9 +19,15 @@ export const printReceipt = (saleData: any, cart: any[], total: number, staffId:
   const totalSavings = saleData.discount_amount || 0;
   const isCustom = saleData.is_custom_order;
 
-  // Logic for Deposit/Balance
-  const depositPaid = Number(saleData.deposit_amount) || total;
+  // FIX: Resolve true tendered cash amount passed from POS state
+  const amountPaid = 
+    saleData.amount_paid !== undefined 
+      ? Number(saleData.amount_paid) 
+      : (saleData.deposit_amount !== undefined ? Number(saleData.deposit_amount) : total);
+
   const balanceRemaining = Number(saleData.balance_amount) || 0;
+  // FIX: Compute change dynamically from actual tendered cash vs net total
+  const changeGiven = isCustom ? 0 : Math.max(0, amountPaid - total);
   const paymentRef = saleData.payment_ref || "N/A";
 
   // Parse Production Specs if they exist
@@ -27,71 +38,104 @@ export const printReceipt = (saleData: any, cart: any[], total: number, staffId:
         ? JSON.parse(saleData.production_specs) 
         : saleData.production_specs;
       specs = { ...specs, ...parsed };
-    } catch (e) { console.error("Specs parsing error", e); }
+    } catch (e) { 
+      console.error("Specs parsing error", e); 
+    }
   }
 
   const itemsHtml = cart.map(item => `
-    <div style="display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; font-weight: bold;">
+    <div style="display: flex; justify-content: space-between; font-size: 11px; margin-top: 5px; font-weight: bold;">
       <span>${(item.products?.name || item.item_name || "ITEM").toUpperCase()}</span>
       <span>KES ${(item.price * item.quantity).toLocaleString()}</span>
     </div>
-    <div style="font-size: 11px; margin-bottom: 2px; color: #333;">
+    <div style="font-size: 10px; margin-bottom: 2px; color: #222;">
       ${item.quantity} x KES ${item.price.toLocaleString()} ${item.size ? `[SZ: ${item.size}]` : ''}
     </div>
   `).join('');
 
   receiptWindow.document.write(`
+    <!DOCTYPE html>
     <html>
       <head>
         <style>
           @page { size: 80mm auto; margin: 0; }
-          body { font-family: 'Courier New', Courier, monospace; width: 72mm; padding: 4mm; margin: 0 auto; color: #000; }
+          body { 
+            font-family: 'Courier New', Courier, monospace; 
+            width: 72mm; 
+            padding: 3mm; 
+            margin: 0 auto; 
+            color: #000; 
+            font-size: 11px;
+            line-height: 1.25;
+          }
           .center { text-align: center; }
-          .hr { border-top: 1px dashed #000; margin: 8px 0; }
+          .hr { border-top: 1px dashed #000; margin: 6px 0; }
           .bold { font-weight: bold; }
           .flex-between { display: flex; justify-content: space-between; }
-          .logo { width: 60px; height: 60px; object-fit: contain; margin-bottom: 5px; }
-          .production-box { border: 1px solid #000; padding: 8px; margin: 10px 0; font-size: 11px; }
-          .total-row { font-size: 16px; font-weight: 900; margin: 5px 0; }
-          .balance-row { color: #d00; font-weight: bold; border: 1px solid #000; padding: 4px; margin-top: 5px; }
-          .mpesa-box { border: 1px solid #000; background-color: #f9f9f9; padding: 6px; text-align: center; font-size: 11px; margin-top: 8px; font-weight: bold; }
+          
+          /* Balanced Header Logo & Branding */
+          .logo-header {
+            text-align: center;
+            margin-bottom: 4px;
+            padding-top: 2px;
+          }
+          .logo { 
+            width: 85px; 
+            height: auto; 
+            max-height: 70px;
+            object-fit: contain; 
+            margin: 0 auto 4px auto; 
+            display: block;
+          }
+          .calligraphy {
+            font-size: 9px;
+            font-style: italic;
+            margin-bottom: 2px;
+          }
+
+          .production-box { border: 1px solid #000; padding: 6px; margin: 8px 0; font-size: 10px; }
+          .total-row { font-size: 14px; font-weight: 900; margin: 4px 0; }
+          .balance-row { color: #d00; font-weight: bold; border: 1px solid #000; padding: 4px; margin-top: 4px; }
+          .mpesa-box { border: 1px solid #000; background-color: #f9f9f9; padding: 5px; text-align: center; font-size: 10px; margin-top: 6px; font-weight: bold; }
         </style>
       </head>
       <body>
-        <div class="center">
-          <img src="${logoUrl}" class="logo" />
+        <!-- Header -->
+        <div class="logo-header">
+          <img src="${logoUrl}" class="logo" alt="Kenstar Logo" />
           <div class="calligraphy">Home of Quality</div>
-          <div class="bold" style="font-size: 15px;">KENSTAR UNIFORMS</div>
-          <div style="font-size: 10px;">UMOJA 1 MARKET, STALL 315/314</div>
-          <div style="font-size: 10px; font-weight: bold;">TEL: 0722 876 112 / 0714 950 573</div>
+          <div class="bold" style="font-size: 14px; letter-spacing: -0.3px;">KENSTAR UNIFORMS</div>
+          <div style="font-size: 9.5px;">UMOJA 1 MARKET, STALL 315/314</div>
+          <div style="font-size: 9.5px;">KENSTAR UNIFORMS STAGE SHOP, OPP COOPERATIVE BANK UMOJA </div>
+          <div style="font-size: 9.5px; font-weight: bold;">TEL: 0722 876 112 / 0714 950 573</div>
         </div>
 
         <div class="hr"></div>
-        <div class="center bold" style="font-size: 12px;">${isCustom ? 'PRODUCTION RECEIPT' : 'CASH SALE RECEIPT'}</div>
+        <div class="center bold" style="font-size: 11px;">${isCustom ? 'PRODUCTION RECEIPT' : 'CASH SALE RECEIPT'}</div>
         <div class="hr"></div>
 
         ${isCustom ? `
         <div class="production-box">
-          <div class="bold center" style="text-decoration: underline; margin-bottom: 5px;">CUSTOM ORDER DETAILS</div>
+          <div class="bold center" style="text-decoration: underline; margin-bottom: 4px;">CUSTOM ORDER DETAILS</div>
           <div><strong>CLIENT:</strong> ${specs.customerContact}</div>
           <div><strong>DUE DATE:</strong> ${saleData.collection_date || 'TBD'}</div>
-          <div style="margin-top: 3px;"><strong>SPECS:</strong> ${specs.measurements}</div>
+          <div style="margin-top: 2px;"><strong>SPECS:</strong> ${specs.measurements}</div>
         </div>
         ` : ''}
 
-        <div style="margin-bottom: 10px;">${itemsHtml}</div>
+        <div style="margin-bottom: 8px;">${itemsHtml}</div>
         <div class="hr"></div>
         
-        <div style="font-size: 13px;">
+        <div style="font-size: 12px;">
           <div class="flex-between"><span>Sub Total</span><span>KES ${subTotal.toLocaleString()}</span></div>
           ${totalSavings > 0 ? `<div class="flex-between"><span>Discount</span><span>- KES ${totalSavings.toLocaleString()}</span></div>` : ''}
-          <div class="flex-between total-row" style="border-top: 1px solid #000; padding-top: 5px;">
+          <div class="flex-between total-row" style="border-top: 1px solid #000; padding-top: 4px;">
             <span>GRAND TOTAL</span><span>KES ${total.toLocaleString()}</span>
           </div>
           
-          <div class="flex-between" style="font-weight: bold; margin-top: 5px;">
-            <span>${isCustom ? 'DEPOSIT PAID' : 'AMOUNT PAID'} (${saleData.payment_method?.toUpperCase()})</span>
-            <span>KES ${depositPaid.toLocaleString()}</span>
+          <div class="flex-between" style="font-weight: bold; margin-top: 4px;">
+            <span>${isCustom ? 'DEPOSIT PAID' : 'AMOUNT PAID'} (${saleData.payment_method?.toUpperCase() || 'CASH'})</span>
+            <span>KES ${amountPaid.toLocaleString()}</span>
           </div>
 
           ${balanceRemaining > 0 ? `
@@ -99,8 +143,8 @@ export const printReceipt = (saleData: any, cart: any[], total: number, staffId:
               <span>BALANCE DUE</span><span>KES ${balanceRemaining.toLocaleString()}</span>
             </div>
           ` : `
-            <div class="flex-between" style="font-size: 11px; margin-top: 2px;">
-              <span>CHANGE GIVEN</span><span>KES ${(Number(saleData.change) || 0).toLocaleString()}</span>
+            <div class="flex-between" style="font-size: 11px; margin-top: 3px; font-weight: bold;">
+              <span>CHANGE GIVEN</span><span>KES ${changeGiven.toLocaleString()}</span>
             </div>
           `}
 
@@ -109,19 +153,18 @@ export const printReceipt = (saleData: any, cart: any[], total: number, staffId:
               MPESA REF CODE: ${paymentRef}
             </div>
           ` : ''}
-          
         </div>
 
-        <div class="hr" style="margin-top: 15px;"></div>
+        <div class="hr" style="margin-top: 12px;"></div>
         <div class="flex-between" style="font-size: 9px; font-weight: bold;">
-          <span>${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}</span>
+          <span>${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()}</span>
           <span>Cashier: ${staffId.toUpperCase()}</span>
         </div>
 
-        <div class="center" style="margin-top: 15px;">
-          <div style="font-size: 9px; margin-bottom: 5px;">No: ${saleNumber}</div>
-          <div class="bold" style="font-size: 11px;">Thank you for choosing Kenstar</div>
-          <div style="font-size: 12px; font-weight: 900; margin-top: 4px; border-top: 1px solid #000; display: inline-block; padding-top: 2px;">KARIBU TENA</div>
+        <div class="center" style="margin-top: 12px;">
+          <div style="font-size: 9px; margin-bottom: 4px;">No: ${saleNumber}</div>
+          <div class="bold" style="font-size: 10.5px;">Thank you for choosing Kenstar</div>
+          <div style="font-size: 11.5px; font-weight: 900; margin-top: 3px; border-top: 1px solid #000; display: inline-block; padding-top: 2px;">KARIBU TENA</div>
         </div>
 
         <script>

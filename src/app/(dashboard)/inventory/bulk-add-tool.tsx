@@ -1,11 +1,10 @@
 "use client";
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
-import { Zap, PackageCheck, Loader2 } from 'lucide-react';
+import { Zap, PackageCheck, Loader2, Store } from 'lucide-react';
 
-// 🎯 Kenstar Uniforms Exact Sizing Profiles
 const SIZE_GROUPS = {
   Shirts: ["XS", "S", "M", "L", "L (Youth)", "XL", "XXL", "Custom"],
   "Trousers/Shorts/Dresses/Sweaters": ["22", "24", "26", "28", "30", "32", "34", "36", "38", "40", "42"],
@@ -18,15 +17,26 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
   const [basePrice, setBasePrice] = useState("");
   const [selectedGroup, setSelectedGroup] = useState<keyof typeof SIZE_GROUPS>("Shirts");
   
-  // New: Laser Precision toggles
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
   const [quantityType, setQuantityType] = useState<'singles' | 'dozen'>('singles'); 
   const [quantityValue, setQuantityValue] = useState('1'); 
+  const [branches, setBranches] = useState<any[]>([]);
+  const [targetBranchId, setTargetBranchId] = useState<number>(1);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    supabase.from('branches').select('*').order('id', { ascending: true })
+      .then(({ data }) => {
+        if (data && data.length > 0) {
+          setBranches(data);
+          setTargetBranchId(data[0].id);
+        }
+      });
+  }, []);
 
   const handleGroupChange = (group: keyof typeof SIZE_GROUPS) => {
     setSelectedGroup(group);
-    setSelectedSizes([]); // Reset selections when category swaps
+    setSelectedSizes([]);
   };
 
   const handleSizeToggle = (size: string) => {
@@ -42,7 +52,6 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
     setLoading(true);
 
     try {
-      // 📐 Multiply for packets of 12!
       const multiplier = quantityType === 'dozen' ? 12 : 1;
       const finalQuantityPerSize = (parseInt(quantityValue) || 1) * multiplier;
 
@@ -63,24 +72,41 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
         product = newProd;
       }
 
-      // Prepare variants ONLY for the checked checkboxes!
-      const variants = selectedSizes.map(size => {
+      // 1. Insert product variants
+      const variantsToInsert = selectedSizes.map(size => {
         const generatedSku = `${productName.replace(/\s+/g, '').substring(0,4).toUpperCase()}-${size.replace(/\s+/g, '')}-${Math.floor(Math.random() * 1000)}`;
         return {
           product_id: product?.id,
           size: size,
           sku: generatedSku,
           barcode: generatedSku.replace(/-/g, ''), 
-          price: parseFloat(basePrice),
-          stock_quantity: finalQuantityPerSize, // Push pieces or packets!
-          image_url: `https://placeholder.com/150?text=${encodeURIComponent(productName)}`
+          price: parseFloat(basePrice)
         };
       });
 
-      const { error: vError } = await supabase.from('product_variants').insert(variants);
+      const { data: insertedVariants, error: vError } = await supabase
+        .from('product_variants')
+        .insert(variantsToInsert)
+        .select();
+
       if (vError) throw vError;
 
-      toast.success(`Generated ${variants.length} variances for ${productName}`);
+      // 2. Allocate inventory to target branch
+      if (insertedVariants && insertedVariants.length > 0) {
+        const inventoryRecords = insertedVariants.map(v => ({
+          branch_id: targetBranchId,
+          variant_id: v.id,
+          stock_quantity: finalQuantityPerSize
+        }));
+
+        const { error: invError } = await supabase
+          .from('branch_inventory')
+          .insert(inventoryRecords);
+
+        if (invError) throw invError;
+      }
+
+      toast.success(`Generated ${insertedVariants.length} variants allocated to branch`);
       setProductName("");
       setBasePrice("");
       setSelectedSizes([]);
@@ -94,18 +120,34 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
   };
 
   return (
-    <div className="bg-white p-6 rounded-3xl border-2 border-dashed border-slate-200 h-full flex flex-col justify-between font-sans">
-      <div className="space-y-5">
+    <div className="bg-white p-6 rounded-3xl border-2 border-dashed border-slate-200 h-full flex flex-col justify-between font-sans space-y-4">
+      <div className="space-y-4">
         <h3 className="font-black flex items-center gap-2 text-slate-700 text-sm uppercase">
           <Zap className="text-amber-500" size={18} /> Kenstar Bulk Specifications
         </h3>
+
+        {/* Target Branch Selector */}
+        <div>
+          <label className="text-[10px] font-black uppercase text-slate-400 ml-1 flex items-center gap-1">
+            <Store size={12} /> Target Branch / Store
+          </label>
+          <select
+            value={targetBranchId}
+            onChange={(e) => setTargetBranchId(parseInt(e.target.value))}
+            className="w-full mt-1 p-3 bg-slate-50 rounded-xl border font-bold text-xs uppercase"
+          >
+            {branches.map(b => (
+              <option key={b.id} value={b.id}>{b.branch_name}</option>
+            ))}
+          </select>
+        </div>
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="text-[10px] font-black uppercase text-slate-400 ml-1">Uniform Item</label>
             <input 
               placeholder="e.g. Primary Boys Shorts"
-              className="w-full mt-1 p-3 bg-slate-50 rounded-xl border font-bold text-sm focus:ring-4 focus:ring-[#007a43]/10 focus:border-[#007a43] outline-none transition-all"
+              className="w-full mt-1 p-3 bg-slate-50 rounded-xl border font-bold text-sm outline-none"
               value={productName} 
               onChange={e => setProductName(e.target.value)}
             />
@@ -115,14 +157,13 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
             <input 
               type="number" 
               placeholder="Unit Price (KES)"
-              className="w-full mt-1 p-3 bg-slate-50 rounded-xl border font-bold text-blue-600 text-sm focus:ring-4 focus:ring-[#007a43]/10 focus:border-[#007a43] outline-none transition-all"
+              className="w-full mt-1 p-3 bg-slate-50 rounded-xl border font-bold text-blue-600 text-sm outline-none"
               value={basePrice} 
               onChange={e => setBasePrice(e.target.value)}
             />
           </div>
         </div>
 
-        {/* 🗂️ Step 1: Click the Category */}
         <div>
           <label className="text-[10px] font-black uppercase text-slate-400 ml-1">Category Line</label>
           <div className="flex flex-wrap gap-2 mt-1">
@@ -140,7 +181,6 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
           </div>
         </div>
 
-        {/* 📏 Step 2: Check off exactly what you have */}
         <div>
           <label className="text-[10px] font-black uppercase text-slate-400 ml-1 flex justify-between">
             <span>Choose Sizes to generate</span>
@@ -161,7 +201,6 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
           </div>
         </div>
 
-        {/* 📦 Step 3: Piece conversion vs Packet (Dozen Multipliers) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="text-[10px] font-black uppercase text-slate-400 ml-1">Metric Type</label>
@@ -202,13 +241,7 @@ export function BulkAddTool({ onSuccess }: { onSuccess: () => void }) {
         disabled={loading || selectedSizes.length === 0}
         className="w-full mt-6 bg-[#007a43] hover:bg-[#005c32] text-white p-4 rounded-xl font-black transition-all shadow-lg active:scale-95 disabled:opacity-50 text-xs tracking-wide flex justify-center items-center gap-2"
       >
-        {loading ? (
-          <>
-            <Loader2 className="animate-spin" size={16} /> PUSHING VARIANT ARRAY...
-          </>
-        ) : (
-          "GENERATE CHOSEN SHIFT TO INVENTORY"
-        )}
+        {loading ? <Loader2 className="animate-spin" size={16} /> : "GENERATE CHOSEN SHIFT TO BRANCH"}
       </button>
     </div>
   );

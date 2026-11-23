@@ -5,7 +5,7 @@ import { supabase } from "@/lib/supabase";
 import { 
   Search, ChevronRight, Package, AlertTriangle, Send, Box, 
   ArrowLeft, User, Info, X, Tags, Truck, Scissors, 
-  Layers, RefreshCcw, ShieldCheck, CheckCircle2, PlusCircle
+  Layers, RefreshCcw, ShieldCheck, CheckCircle2, PlusCircle, Store
 } from "lucide-react";
 import { toast } from 'sonner';
 import { useRouter } from 'next/navigation';
@@ -15,7 +15,7 @@ const LOGISTICS_STAFF = [
   { id: "KU009", name: "Tabitha" }
 ];
 
-const WORKSHOP_TAILORS = ["Ibrah", "Sinthia", "Jane", "Eugene","Alphonce"];
+const WORKSHOP_TAILORS = ["Ibrah", "Sinthia", "Jane", "Eugene", "Alphonce"];
 const STEPS = ['making', 'trimming', 'buttons', 'ironing', 'branding', 'ready'];
 
 export default function FullySyncedEnterpriseTracker() {
@@ -66,7 +66,12 @@ export default function FullySyncedEnterpriseTracker() {
               production_specs,
               branding_specs,
               balance_amount,
-              collection_status
+              collection_status,
+              shop_location,
+              store_location,
+              shops (
+                name
+              )
             )
           ),
           product_variants (
@@ -122,6 +127,19 @@ export default function FullySyncedEnterpriseTracker() {
       toast.success(`Stage advanced to ${stageName.toUpperCase()}`);
       fetchData();
     }
+  };
+
+  // Helper to extract originating shop name or branch
+  const getShopOrigin = (order: any) => {
+    const sale = order.sale_items?.sales;
+    return (
+      sale?.shops?.name || 
+      sale?.shop_location || 
+      sale?.store_location || 
+      order.origin_shop || 
+      order.shop_location || 
+      'Main Shop'
+    );
   };
 
   // Standard Catalog Replenishment
@@ -230,7 +248,10 @@ export default function FullySyncedEnterpriseTracker() {
   const filteredOrders = orders.filter(order => {
     const paymentRef = order.sale_items?.sales?.payment_ref || '';
     const productName = order.product_variants?.products?.name || order.notes || 'Custom Apparel Piece';
-    const matchesSearch = paymentRef.toLowerCase().includes(search.toLowerCase()) || productName.toLowerCase().includes(search.toLowerCase());
+    const shopOrigin = getShopOrigin(order);
+    const matchesSearch = paymentRef.toLowerCase().includes(search.toLowerCase()) || 
+                          productName.toLowerCase().includes(search.toLowerCase()) ||
+                          shopOrigin.toLowerCase().includes(search.toLowerCase());
 
     if (!matchesSearch) return false;
     if (filterMode === 'all') return true;
@@ -240,7 +261,7 @@ export default function FullySyncedEnterpriseTracker() {
   return (
     <div className="flex h-screen bg-slate-50 text-slate-800 overflow-hidden font-sans">
       
-      {/* SIDEBAR NAVIGATION - BRANDS PERFECTLY WITH BRAND VALUES */}
+      {/* SIDEBAR NAVIGATION */}
       <aside className="w-80 bg-slate-900 text-slate-200 p-8 flex flex-col justify-between flex-shrink-0">
         <div className="space-y-8">
           <div>
@@ -317,7 +338,7 @@ export default function FullySyncedEnterpriseTracker() {
             <div className="relative w-96">
               <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
               <input 
-                placeholder="Search Payment Ref or Product..." 
+                placeholder="Search Payment Ref, Product, or Shop..." 
                 className="w-full bg-slate-100 border border-slate-200 rounded-xl pl-11 pr-4 py-2.5 text-xs font-bold outline-none text-slate-800 focus:border-emerald-500 transition-all"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -340,7 +361,8 @@ export default function FullySyncedEnterpriseTracker() {
               const currentStage = order.current_stage || 'making';
               const orderAssignedSupervisor = getSupervisorForDate(order.created_at);
               const calculatedItemName = order.product_variants?.products?.name || order.notes || "Custom Tailored Apparel Item";
-              const isCustomOrder = order.sale_items?.sales?.is_custom_order;
+              const isCustomOrder = order.sale_items?.sales?.is_custom_order || (!order.product_variants && order.notes);
+              const shopOrigin = getShopOrigin(order);
 
               return (
                 <div 
@@ -348,9 +370,14 @@ export default function FullySyncedEnterpriseTracker() {
                   className="bg-white p-6 rounded-2xl border border-slate-200/70 hover:border-slate-300 shadow-sm flex items-center justify-between gap-8 transition-all"
                 >
                   <div className="w-72 flex-shrink-0">
-                    <div className="flex items-center gap-2 mb-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
                       <span className="text-[10px] font-mono font-black text-slate-600 bg-slate-100 px-2 py-0.5 border border-slate-200 rounded">
                         {order.sale_items?.sales?.payment_ref || 'CUSTOM_REF'}
+                      </span>
+                      {/* ORIGIN SHOP BADGE */}
+                      <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-800 border border-amber-200/80 px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wide">
+                        <Store size={10} className="text-amber-600"/>
+                        {shopOrigin}
                       </span>
                       {isCustomOrder && (
                         <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded text-[8px] font-black tracking-wider">Custom</span>
@@ -410,7 +437,7 @@ export default function FullySyncedEnterpriseTracker() {
         </div>
       </main>
 
-      {/* INVENTORY DRAWER - MATED PERFECTLY TO EMERALD BRANDING RULES */}
+      {/* INVENTORY DRAWER */}
       {isInventoryOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-xs flex justify-end">
           <div className="w-100 bg-white h-full shadow-2xl flex flex-col animate-in slide-in-from-right duration-200 border-l border-slate-200">
@@ -428,7 +455,6 @@ export default function FullySyncedEnterpriseTracker() {
               </button>
             </div>
 
-            {/* INTEGRATED CLEAN FORM FOR ONE-OFF FABRIC / ACCESSORY ENTRIES */}
             <div className="p-5 bg-white border-b border-slate-200/80 space-y-3">
               <div className="flex items-center gap-1.5 text-slate-800 text-[10px] font-black uppercase tracking-widest">
                 <PlusCircle size={12} className="text-emerald-500" /> Request One-Off / Unlisted Fabric Item
@@ -472,7 +498,6 @@ export default function FullySyncedEnterpriseTracker() {
               </form>
             </div>
 
-            {/* CATALOG REPLENISHMENT LANES */}
             <div className="flex-1 overflow-y-auto p-6 space-y-3.5 bg-slate-50">
               <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Standard Catalog Items</div>
               {inventory.map(item => {
@@ -535,7 +560,13 @@ export default function FullySyncedEnterpriseTracker() {
                   <div className="p-2.5 bg-slate-100 rounded-xl text-slate-800"><User size={16}/></div>
                   <div>
                     <h2 className="text-base font-black uppercase text-slate-900">Custom Order Parameters</h2>
-                    <p className="text-[10px] font-mono font-bold text-slate-400">REF ID: {selectedOrder.sale_items?.sales?.payment_ref || 'N/A'}</p>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <p className="text-[10px] font-mono font-bold text-slate-400">REF: {selectedOrder.sale_items?.sales?.payment_ref || 'N/A'}</p>
+                      <span className="text-slate-300">•</span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                        <Store size={10}/> Origin: {getShopOrigin(selectedOrder)}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <button onClick={() => setSelectedOrder(null)} className="p-2 bg-slate-100 rounded-xl hover:bg-slate-200 transition-all text-slate-600">
@@ -547,7 +578,7 @@ export default function FullySyncedEnterpriseTracker() {
                 {Number(selectedOrder.sale_items?.sales?.balance_amount) > 0 && (
                   <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl flex items-center gap-2 text-amber-800 text-[11px] font-bold">
                     <AlertTriangle size={14} className="text-amber-600 flex-shrink-0"/>
-                    <span>Collectable Balance Pending: KES {selectedOrder.sale_items.sales.balance_amount} required at front counter.</span>
+                    <span>Collectable Balance Pending: KES {selectedOrder.sale_items.sales.balance_amount} required at front counter ({getShopOrigin(selectedOrder)}).</span>
                   </div>
                 )}
 
@@ -555,7 +586,7 @@ export default function FullySyncedEnterpriseTracker() {
                   <div className="bg-slate-50 p-4 rounded-xl border">
                     <p className="text-[9px] font-black text-blue-500 uppercase tracking-wider mb-1 flex items-center gap-1"><Info size={10}/> Tailoring Specs</p>
                     <p className="text-xs font-bold font-mono uppercase text-slate-700 bg-white p-2.5 border rounded h-40 overflow-y-auto whitespace-pre-wrap">
-                      {selectedOrder.sale_items?.sales?.production_specs || "No custom sizing metrics recorded."}
+                      {selectedOrder.sale_items?.sales?.production_specs || selectedOrder.notes || "No custom sizing metrics recorded."}
                     </p>
                   </div>
                   <div className="bg-slate-50 p-4 rounded-xl border">
@@ -572,7 +603,7 @@ export default function FullySyncedEnterpriseTracker() {
                   onClick={() => handlePushToPOSFloor(selectedOrder)}
                   className="w-full bg-emerald-600 h-12 rounded-xl font-black uppercase tracking-wider text-xs text-white shadow-md hover:bg-emerald-700 transition-all flex items-center justify-center gap-2"
                 >
-                  <Truck size={14}/> Complete Job & Dispatch to POS Floor
+                  <Truck size={14}/> Complete Job & Dispatch to {getShopOrigin(selectedOrder)} POS Floor
                 </button>
               </div>
             </div>

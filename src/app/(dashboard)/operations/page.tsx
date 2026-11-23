@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Users, Plus, Loader2, ShieldCheck, Wallet, RefreshCw } from 'lucide-react'; 
+import { Users, Plus, Loader2, ShieldCheck, Wallet, RefreshCw, CalendarClock } from 'lucide-react';
 import { Button } from "@/components/ui/button";
 import { RoleGate } from "@/components/auth/role-gate";
 
@@ -15,14 +16,12 @@ import { PayoutHub } from './payroll-summary';
 export default function OperationsPage() {
   const [staff, setStaff] = useState<any[]>([]);
   const [payroll, setPayroll] = useState<any[]>([]);
-  const [isStaffModalOpen, setIsStaffModalOpen] = useState(false); 
+  const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // Fetch active staff roster and join unpaid attendance records
   const fetchOperationsData = useCallback(async () => {
     setLoading(true);
     try {
-      // 1. Fetch ONLY active staff members
       const { data: staffData, error: staffErr } = await supabase
         .from('staff')
         .select('*')
@@ -31,7 +30,6 @@ export default function OperationsPage() {
 
       if (staffErr) throw staffErr;
 
-      // 2. Fetch ONLY unpaid attendance records
       const { data: attData, error: attErr } = await supabase
         .from('attendance')
         .select('*')
@@ -39,7 +37,6 @@ export default function OperationsPage() {
 
       if (attErr) throw attErr;
 
-      // 3. Link Attendance to Staff via "Employee Id" string
       if (attData && staffData) {
         const merged = attData.map(record => {
           const staffMember = staffData.find(s => s["Employee Id"] === record["Employee Id"]);
@@ -64,15 +61,13 @@ export default function OperationsPage() {
     fetchOperationsData();
   }, [fetchOperationsData]);
 
-  // Quick stats calculations
   const totalActiveStaff = staff.length;
   const pendingPayoutsCount = payroll.length;
 
   return (
     <RoleGate allowedRoles={['founder', 'admin', 'manager']}>
       <div className="p-8 bg-[#f8fafc] min-h-screen space-y-8 relative z-10 font-sans">
-        
-        {/* Header Section */}
+
         <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-6">
             <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center shadow-sm border border-slate-200">
@@ -89,16 +84,22 @@ export default function OperationsPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <Button 
-              variant="outline" 
+            <Link
+              href="/admin/attendance"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 h-11 text-xs font-black uppercase text-slate-700 hover:bg-slate-50 transition-all"
+            >
+              <CalendarClock size={15} /> Attendance Archive
+            </Link>
+            <Button
+              variant="outline"
               onClick={fetchOperationsData}
               className="rounded-xl border-slate-200 text-slate-600 h-11 px-4"
               title="Refresh Data"
             >
               <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
             </Button>
-            <Button 
-              onClick={() => setIsStaffModalOpen(true)} 
+            <Button
+              onClick={() => setIsStaffModalOpen(true)}
               className="bg-[#007a43] hover:bg-[#006235] text-white rounded-xl font-black text-xs uppercase h-11 px-6 shadow-sm transition-all"
             >
               <Plus size={16} className="mr-2" /> Add Staff Member
@@ -106,7 +107,6 @@ export default function OperationsPage() {
           </div>
         </header>
 
-        {/* Quick Operations Metrics */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
             <div>
@@ -129,17 +129,16 @@ export default function OperationsPage() {
           </div>
         </div>
 
-        {/* Tabbed Views */}
         <Tabs defaultValue="staff" className="w-full">
           <TabsList className="bg-slate-200/50 mb-8 p-1.5 h-auto rounded-2xl border border-slate-200 shadow-inner inline-flex">
-            <TabsTrigger 
-              value="staff" 
+            <TabsTrigger
+              value="staff"
               className="px-6 py-3 rounded-xl font-black text-[10px] uppercase data-[state=active]:bg-[#007a43] data-[state=active]:text-white transition-all"
             >
               Staff Roster
             </TabsTrigger>
-            <TabsTrigger 
-              value="payout" 
+            <TabsTrigger
+              value="payout"
               className="px-6 py-3 rounded-xl font-black text-[10px] uppercase data-[state=active]:bg-[#007a43] data-[state=active]:text-white transition-all"
             >
               Payouts & Payroll ({pendingPayoutsCount})
@@ -163,11 +162,10 @@ export default function OperationsPage() {
           )}
         </Tabs>
 
-        {/* Modal for adding staff */}
-        <AddStaffModal 
-          isOpen={isStaffModalOpen} 
-          onClose={() => setIsStaffModalOpen(false)} 
-          onSuccess={fetchOperationsData} 
+        <AddStaffModal
+          isOpen={isStaffModalOpen}
+          onClose={() => setIsStaffModalOpen(false)}
+          onSuccess={fetchOperationsData}
         />
       </div>
     </RoleGate>

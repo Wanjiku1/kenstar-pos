@@ -1,23 +1,27 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/lib/supabase";
 import { 
   ShoppingCart, X, Plus, Trash2, Search, ArrowLeft,
   Box, Printer, Ruler, Calendar, User, Clock, Percent, 
-  ShieldCheck, Layers, ClipboardList, PhoneCall, AlertTriangle, Truck, Package, Image as ImageIcon, CheckCircle2, RotateCcw
+  ShieldCheck, Layers, ClipboardList, PhoneCall, AlertTriangle, Truck, Package, Image as ImageIcon, CheckCircle2, RotateCcw, Store, ShoppingBag, Loader2, ArrowRightLeft, Download, ScanBarcode, RefreshCw, DollarSign, ShieldAlert
 } from "lucide-react";
 import { toast } from 'sonner';
 import { printReceipt } from "@/lib/printService";
 
-const VALID_STAFF_IDS = ["KU001", "KU003", "KU004", "KU007", "KU008", "KU009"];
-
 export default function KenstarPOS() {
   // Navigation / Workspace Tabs
-  const [activeTab, setActiveTab] = useState<'pos' | 'orders' | 'stock'>('pos');
+  const [activeTab, setActiveTab] = useState<'pos' | 'orders' | 'stock' | 'refunds'>('pos');
   const [currentScreen, setCurrentScreen] = useState<'catalog' | 'checkout'>('catalog');
-  const [orderFilter, setOrderFilter] = useState<'all' | 'to_collect' | 'ready'>('to_collect');
   
+  // Terminal Shop Configuration ('shop-315', 'stage', etc.)
+  const [currentTerminalShop, setCurrentTerminalShop] = useState<string>('shop-315');
+
+  // PWA Support State
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [isInstallable, setIsInstallable] = useState(false);
+
   // Data State Arrays
   const [items, setItems] = useState<any[]>([]);
   const [cart, setCart] = useState<any[]>([]);
@@ -26,12 +30,39 @@ export default function KenstarPOS() {
   const [dbOrders, setDbOrders] = useState<any[]>([]);
   const [heldSales, setHeldSales] = useState<any[]>([]);
 
+  // Barcode / SKU Scanner
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [isScannerActive, setIsScannerActive] = useState(false);
+  const scannerInputRef = useRef<HTMLInputElement>(null);
+
+  // Cross-Branch Transfer State (Available to all Cashiers)
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [selectedTransferItem, setSelectedTransferItem] = useState<any>(null);
+  const [transferFromBranch, setTransferFromBranch] = useState<string>('stage');
+  const [transferQty, setTransferQty] = useState<number>(1);
+  const [isTransferring, setIsTransferring] = useState(false);
+
+  // Refund Management Engine
+  const [allSalesForRefund, setAllSalesForRefund] = useState<any[]>([]);
+  const [selectedSaleForRefund, setSelectedSaleForRefund] = useState<any>(null);
+  const [refundReason, setRefundReason] = useState<string>('');
+  const [managerIdToken, setManagerIdToken] = useState<string>(''); // Dynamic text input for manager ID
+  const [isProcessingRefund, setIsProcessingRefund] = useState<boolean>(false);
+
+  // Collection & Production Hub State
+  const [collectionSearchInput, setCollectionSearchInput] = useState('');
+  const [activeCollectionOrder, setActiveCollectionOrder] = useState<any>(null);
+  const [finalPaymentMode, setFinalPaymentMode] = useState<'cash' | 'mpesa'>('cash');
+  const [isCollecting, setIsCollecting] = useState(false);
+
   // Form Inputs & Cashier Matrix
   const [staffId, setStaffId] = useState('');
+  const [staffRights, setStaffRights] = useState<any>(null);
   const [paymentMode, setPaymentMode] = useState<'cash' | 'mpesa'>('cash');
   const [mpesaGatewayMode, setMpesaGatewayMode] = useState<'stk' | 'till_listener'>('stk');
   const [customerPhone, setCustomerPhone] = useState('');
-  const [amountPaid, setAmountPaid] = useState(''); 
+  const [amountPaid, setAmountPaid] = useState(''); // Cash tendered by customer (e.g. 1000)
+  const [depositAmount, setDepositAmount] = useState(''); // Specific deposit chosen for custom orders (e.g. 400)
   const [discount, setDiscount] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [pollingStatus, setPollingStatus] = useState<'idle' | 'waiting_stk' | 'listening_till'>('idle');
@@ -60,40 +91,168 @@ export default function KenstarPOS() {
     notes: ''
   });
 
-  // --- MOVED UP: Derived Computation Variables to satisfy scope visibility ---
+  // --- GRANULAR RIGHTS EVALUATION & BRANCH SCOPING ---
+  const isManagerOrAdmin = ['founder', 'admin', 'manager', 'super-admin', 'executive'].includes(
+    (staffRights?.Roles || staffRights?.role || '').toLowerCase()
+  );
+
+  const assignedBranch = staffRights?.assigned_branch_id || staffRights?.branch_id || null;
+  
+  const canAccessPOS = !staffRights || staffRights.can_access_pos !== false || isManagerOrAdmin;
+  const canTrackOrders = staffRights ? (staffRights.can_track_orders === true || isManagerOrAdmin) : true;
+  const canAccessStock = staffRights ? (staffRights.can_access_inventory === true || isManagerOrAdmin) : true;
+
+  // Derived Computation Variables
   const isCustomOrder = cart.some(item => 
     item.products?.name?.includes('[C]') || item.item_name?.includes('[C]')
   );
   const subtotal = cart.reduce((acc, i) => acc + (i.price * i.quantity), 0);
   const total = subtotal - discount;
-  const currentEntry = parseFloat(amountPaid) || 0;
-  const balanceRemaining = isCustomOrder ? Math.max(0, total - currentEntry) : 0;
-  const changeDue = !isCustomOrder ? Math.max(0, currentEntry - total) : 0;
+  
+  const currentCashTendered = parseFloat(amountPaid) || 0;
+  const specifiedDeposit = isCustomOrder ? (parseFloat(depositAmount) || total) : total;
+  
+  const balanceRemaining = isCustomOrder ? Math.max(0, total - specifiedDeposit) : 0;
+  const changeDue = isCustomOrder 
+    ? Math.max(0, currentCashTendered - specifiedDeposit) 
+    : Math.max(0, currentCashTendered - total);
 
   const filteredMaterials = materialSearchQuery.trim() === "" ? [] : rawMaterials.filter(m => 
     m.name?.toLowerCase().includes(materialSearchQuery.toLowerCase())
   );
   const matchedMaterial = rawMaterials.find(m => m.id === selectedMaterialId);
-  // ----------------------------------------------------------------------------
+
+  // --- BRANCH INVENTORY HELPER FUNCTIONS ---
+  const getNumericBranchId = (branchName: string | number): number => {
+    if (typeof branchName === 'number') return branchName;
+    const key = String(branchName).toLowerCase().trim();
+    if (key.includes('315')) return 6;
+    if (key.includes('stage')) return 7;
+    if (key.includes('172')) return 8;
+    const parsed = parseInt(key, 10);
+    return isNaN(parsed) ? 1 : parsed;
+  };
+
+  const getBranchStock = (item: any, branchName: string): number => {
+    if (item.branch_inventory && Array.isArray(item.branch_inventory)) {
+      const targetId = getNumericBranchId(branchName);
+      const record = item.branch_inventory.find((inv: any) => inv.branch_id === targetId);
+      if (record) return record.stock_quantity;
+    }
+    const isShop315 = branchName === 'shop-315' || branchName === '315';
+    const isStage = branchName === 'stage' || branchName === 'Stage Outlet';
+    if (isShop315) return item.stock_315 ?? item.stock_quantity ?? 0;
+    if (isStage) return item.stock_stage ?? item.stock_quantity ?? 0;
+    return item.stock_quantity ?? 0;
+  };
+
+  // --- PWA SERVICE WORKER & MANIFEST INITIALIZATION ---
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+      setIsInstallable(true);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.warn("Service worker registration failed:", err);
+      });
+    }
+
+    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      setIsInstallable(false);
+      toast.success("POS Application installed successfully!");
+    }
+    setDeferredPrompt(null);
+  };
+
+  // Switch Branch with Access Enforcement
+  const switchBranchContext = (targetBranch: string) => {
+    if (staffRights && !isManagerOrAdmin) {
+      if (assignedBranch && assignedBranch !== targetBranch) {
+        toast.error(`Access Blocked: Your account is restricted to ${assignedBranch}.`);
+        return;
+      }
+    }
+    setCurrentTerminalShop(targetBranch);
+    toast.success(`Switched active terminal context to: ${targetBranch}`);
+  };
+
+  // Fetch staff rights whenever cashier ID token changes
+  useEffect(() => {
+    if (!staffId) {
+      setStaffRights(null);
+      return;
+    }
+    const fetchStaffRights = async () => {
+      const { data } = await supabase
+        .from('staff')
+        .select('*')
+        .or(`"Employee Id".eq.${staffId},"Employee ID".eq.${staffId}`)
+        .single();
+      
+      if (data) {
+        setStaffRights(data);
+        const userBranch = data.assigned_branch_id || data.branch_id;
+        const userRole = (data.Roles || data.role || '').toLowerCase();
+        const isManager = ['founder', 'admin', 'manager', 'super-admin', 'executive'].includes(userRole);
+
+        if (userBranch && !isManager && currentTerminalShop !== userBranch) {
+          setCurrentTerminalShop(userBranch);
+          toast.warning(`Role Scoping Active: Context locked to primary branch (${userBranch}).`);
+        }
+      }
+    };
+    fetchStaffRights();
+  }, [staffId]);
 
   useEffect(() => { 
     loadData(); 
     loadOrders();
-    return () => { if (activeIntervalId) clearInterval(activeIntervalId); };
-  }, [activeIntervalId]);
+    loadSalesForRefunds();
 
-  // Global Keyboard Enter Listener for Checkout Screen
+    // Supabase Real-Time Subscriptions for Workshop Progress Syncing
+    const channel = supabase
+      .channel('schema-db-changes')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'sales' },
+        () => loadOrders()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'production_tasks' },
+        () => loadOrders()
+      )
+      .subscribe();
+
+    return () => { 
+      if (activeIntervalId) clearInterval(activeIntervalId);
+      supabase.removeChannel(channel);
+    };
+  }, [activeIntervalId, currentTerminalShop]);
+
+  // Global Keyboard Listener for Checkout & Scanner
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (currentScreen !== 'checkout') return;
-      if (e.key === 'Enter') {
+      if (currentScreen === 'checkout' && e.key === 'Enter') {
         e.preventDefault();
         triggerSubmitFlow();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentScreen, paymentMode, mpesaGatewayMode, staffId, total, amountPaid, customerPhone, productionDetails, selectedMaterialId, isNewMaterialFallback, fallbackMaterialName, pollingStatus]);
+  }, [currentScreen, paymentMode, mpesaGatewayMode, staffId, total, amountPaid, depositAmount, customerPhone, productionDetails, selectedMaterialId, isNewMaterialFallback, fallbackMaterialName, pollingStatus]);
 
   const triggerSubmitFlow = () => {
     if (pollingStatus !== 'idle') return; 
@@ -107,29 +266,236 @@ export default function KenstarPOS() {
   };
 
   const loadData = async () => {
-    const { data: prods } = await supabase.from('product_variants').select('*, products(name)');
+    const { data: prods } = await supabase
+      .from('product_variants')
+      .select('*, products(name, category), branch_inventory(branch_id, stock_quantity)');
     const { data: raw } = await supabase.from('raw_materials').select('*').order('name', { ascending: true });
     if (prods) setItems(prods);
     if (raw) setRawMaterials(raw);
   };
 
   const loadOrders = async () => {
-    const { data: salesOrders } = await supabase
+    // Fetch all sales marked as custom orders without rigid relational joins that can drop rows
+    const { data: salesOrders, error } = await supabase
       .from('sales')
       .select('*')
       .eq('is_custom_order', true)
       .order('created_at', { ascending: false });
-    if (salesOrders) setDbOrders(salesOrders);
+
+    if (error) {
+      console.error("Error loading custom orders:", error.message);
+      toast.error(`Failed to load orders: ${error.message}`);
+      return;
+    }
+
+    if (salesOrders) {
+      // Fetch corresponding production tasks separately to ensure 100% safety
+      const { data: tasks } = await supabase.from('production_tasks').select('*');
+      
+      const mergedOrders = salesOrders.map(order => {
+        const matchingTask = tasks?.filter(t => t.sale_item_id === order.id || t.branch_id === order.branch_id) || [];
+        return {
+          ...order,
+          production_tasks: matchingTask
+        };
+      });
+
+      // Filter based on active terminal shop context or display all if general
+      const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
+      const filtered = mergedOrders.filter(o => 
+        o.branch_id === activeBranchNumericId || 
+        o.shop === currentTerminalShop || 
+        !o.branch_id ||
+        !currentTerminalShop
+      );
+
+      setDbOrders(filtered.length > 0 ? filtered : mergedOrders);
+    }
+  };
+
+  const loadSalesForRefunds = async () => {
+    const { data } = await supabase
+      .from('sales')
+      .select('*, sale_items(*)')
+      .order('created_at', { ascending: false })
+      .limit(30);
+    if (data) setAllSalesForRefund(data);
+  };
+
+  // Live Workshop Status Resolver
+  const getLiveOrderStatus = (order: any) => {
+    if (order.collection_status === 'collected') return 'collected';
+
+    if (order.production_tasks && order.production_tasks.length > 0) {
+      const task = order.production_tasks[0];
+      if (task.status === 'ready') return 'ready';
+      if (task.status === 'stitching' || task.status === 'in_progress') return 'stitching';
+      if (task.status === 'cutting') return 'cutting';
+      if (task.status === 'awaiting_materials') return 'awaiting_materials';
+    }
+
+    return order.collection_status || 'to_collect';
+  };
+
+  // --- BARCODE / SKU SCANNING HANDLER ---
+  const handleBarcodeScan = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!barcodeInput.trim()) return;
+
+    const query = barcodeInput.trim().toLowerCase();
+    const matched = items.find(i => 
+      (i.sku && i.sku.toLowerCase() === query) ||
+      (i.barcode && i.barcode.toLowerCase() === query) ||
+      (i.products?.name && i.products.name.toLowerCase().includes(query))
+    );
+
+    if (matched) {
+      addToCart(matched);
+      toast.success(`Scanned: ${matched.products?.name || matched.sku}`);
+      setBarcodeInput('');
+    } else {
+      toast.error(`No inventory match found for barcode/SKU: ${barcodeInput}`);
+    }
+  };
+
+  // --- CROSS-BRANCH STOCK TRANSFER ---
+  const handleExecuteInternalTransfer = async () => {
+    if (!selectedTransferItem || transferQty <= 0) {
+      return toast.error("Please select a valid item and transfer quantity.");
+    }
+
+    const sourceBranchId = getNumericBranchId(transferFromBranch);
+    const destBranchId = getNumericBranchId(currentTerminalShop);
+
+    if (sourceBranchId === destBranchId) {
+      return toast.error("Source and destination branch locations cannot be identical.");
+    }
+
+    setIsTransferring(true);
+    try {
+      const { error: transferErr } = await supabase.from('stock_transfers').insert([{
+        variant_id: selectedTransferItem.id,
+        source_branch_id: sourceBranchId,
+        destination_branch_id: destBranchId,
+        quantity: Number(transferQty),
+        transferred_by: staffId || 'CASHIER',
+        status: 'completed'
+      }]);
+
+      if (transferErr) throw transferErr;
+
+      const { error: rpcErr } = await supabase.rpc('execute_branch_stock_transfer', {
+        p_variant_id: selectedTransferItem.id,
+        p_from_branch: sourceBranchId,
+        p_to_branch: destBranchId,
+        p_qty: Number(transferQty)
+      });
+
+      if (rpcErr) throw rpcErr;
+
+      toast.success(`Transferred ${transferQty} pcs successfully!`);
+      setTransferModalOpen(false);
+      setSelectedTransferItem(null);
+      setTransferQty(1);
+      loadData();
+    } catch (err: any) {
+      toast.error(`Transfer failed: ${err.message}`);
+    } finally {
+      setIsTransferring(false);
+    }
+  };
+
+  // --- DYNAMIC DATABASE-VERIFIED REFUND & CASHOUT ENGINE ---
+  const handleProcessRefund = async () => {
+    const cleanToken = managerIdToken.trim();
+    if (!cleanToken) {
+      return toast.error("Please enter your Manager Staff ID token.");
+    }
+    if (!selectedSaleForRefund) {
+      return toast.error("Please select a valid past transaction to process a refund.");
+    }
+    if (!refundReason.trim()) {
+      return toast.error("Please specify an official reason for declining/refunding the transaction.");
+    }
+
+    setIsProcessingRefund(true);
+    try {
+      // 1. Fetch staff record dynamically using exact schema column "Employee Id"
+      const { data: staffRecord, error: staffErr } = await supabase
+        .from('staff')
+        .select('*')
+        .or(`"Employee Id".ilike.${cleanToken},email.ilike.${cleanToken}`)
+        .single();
+
+      if (staffErr || !staffRecord) {
+        throw new Error(`Staff ID token "${cleanToken}" was not found in the database registry.`);
+      }
+
+      // 2. Evaluate permissions (Allows explicit portal flag OR broad manager/admin role)
+      const roleName = (staffRecord["Roles"] || staffRecord.role || '').toLowerCase();
+      const isRoleAuthorized = ['founder', 'admin', 'manager', 'super-admin', 'executive'].includes(roleName);
+      const hasExplicitRefundRight = staffRecord.can_authorize_refunds === true;
+
+      if (!isRoleAuthorized && !hasExplicitRefundRight) {
+        throw new Error("ACCESS DENIED: Account lacks authorization to approve refunds. Enable the Refund flag in User Management.");
+      }
+
+      const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
+
+      // 3. Mark sale record as refunded
+      const { error: saleErr } = await supabase
+        .from('sales')
+        .update({
+          status: 'refunded',
+          refund_reason: refundReason,
+          refunded_by: cleanToken,
+          refunded_at: new Date().toISOString()
+        })
+        .eq('id', selectedSaleForRefund.id);
+
+      if (saleErr) throw saleErr;
+
+      // 4. Log financial refund payout entry
+      await supabase.from('cashout_logs').insert([{
+        sale_id: selectedSaleForRefund.id,
+        amount: selectedSaleForRefund.total_amount,
+        authorized_by: cleanToken,
+        reason: refundReason,
+        branch_id: activeBranchNumericId
+      }]);
+
+      toast.success(`Refund of KES ${selectedSaleForRefund.total_amount.toLocaleString()} authorized successfully by (${cleanToken}).`);
+      setSelectedSaleForRefund(null);
+      setRefundReason('');
+      setManagerIdToken('');
+      loadSalesForRefunds();
+      loadData();
+    } catch (err: any) {
+      toast.error(`Refund failed: ${err.message}`);
+    } finally {
+      setIsProcessingRefund(false);
+    }
   };
 
   const addToCart = (item: any) => {
+    const availableStock = getBranchStock(item, currentTerminalShop);
+
+    if (!item.products?.name?.includes('[C]') && availableStock <= 0) {
+      setSelectedTransferItem(item);
+      setTransferModalOpen(true);
+      return toast.warning(`Out of stock at ${currentTerminalShop}! Use the Transfer prompt to bring stock from another branch.`);
+    }
+
     const existingIndex = cart.findIndex(i => i.id === item.id);
     if (existingIndex > -1) {
       const newCart = [...cart];
+      if (!item.products?.name?.includes('[C]') && newCart[existingIndex].quantity + 1 > availableStock) {
+        return toast.error(`Cannot add more than ${availableStock} pcs available at ${currentTerminalShop}`);
+      }
       newCart[existingIndex].quantity += 1;
       setCart(newCart);
     } else {
-      setCart([...cart, { ...item, cartId: Date.now(), quantity: 1 }]);
+      setCart([...cart, { ...item, cartId: Date.now(), quantity: 1, price: item.price || item.unit_price || 0 }]);
     }
   };
 
@@ -146,6 +512,7 @@ export default function KenstarPOS() {
       isNewMaterialFallback,
       fallbackMaterialName,
       materialImagePreview,
+      branch_id: currentTerminalShop,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
     setHeldSales([...heldSales, holdPayload]);
@@ -171,6 +538,7 @@ export default function KenstarPOS() {
     setIsNewMaterialFallback(basket.isNewMaterialFallback || false);
     setFallbackMaterialName(basket.fallbackMaterialName || '');
     setMaterialImagePreview(basket.materialImagePreview || null);
+    if (basket.branch_id) setCurrentTerminalShop(basket.branch_id);
     setHeldSales(heldSales.filter(h => h.id !== basket.id));
     toast.success("Transaction successfully re-hydrated to screen");
   };
@@ -184,12 +552,30 @@ export default function KenstarPOS() {
     }
   };
 
+  // Finalize Transaction & Deduct Location-Specific Stock
   const finalizeTransaction = async (confirmedSaleData: any) => {
     try {
+      const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
+
       for (const item of cart) {
-        if (item.id && !item.item_name?.includes('[C]')) {
-          const currentQty = item.stock_quantity || 0;
-          await supabase.from('product_variants').update({ stock_quantity: Math.max(0, currentQty - item.quantity) }).eq('id', item.id);
+        if (item.id && !String(item.id).startsWith('custom_') && !item.item_name?.includes('[C]')) {
+          const currentQty = getBranchStock(item, currentTerminalShop);
+          const newQty = Math.max(0, currentQty - item.quantity);
+
+          await supabase
+            .from('branch_inventory')
+            .upsert({
+              branch_id: activeBranchNumericId,
+              variant_id: item.id,
+              stock_quantity: newQty,
+              updated_at: new Date().toISOString()
+            }, { onConflict: 'branch_id,variant_id' });
+
+          await supabase.rpc('deduct_pos_sale_stock', {
+            variant_id: item.id,
+            qty: item.quantity,
+            shop_name: (currentTerminalShop === 'shop-315' || currentTerminalShop === '315') ? '315' : 'Stage'
+          });
         }
       }
 
@@ -199,6 +585,7 @@ export default function KenstarPOS() {
       setCart([]);
       setCurrentScreen('catalog');
       setAmountPaid('');
+      setDepositAmount('');
       setDiscount(0);
       setCustomerPhone('');
       setSelectedMaterialId('');
@@ -219,7 +606,7 @@ export default function KenstarPOS() {
   };
 
   const processSaleInDB = async (paymentRef: string, method: 'cash' | 'mpesa') => {
-    if (!VALID_STAFF_IDS.includes(staffId)) throw new Error("Invalid Cashier ID Token Configuration");
+    if (!staffId) throw new Error("Cashier Staff Identity Token Configuration required");
 
     let uploadedImageUrl = null;
     if (materialImageFile) {
@@ -240,13 +627,17 @@ export default function KenstarPOS() {
       attachmentUrl: uploadedImageUrl
     };
 
+    const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
+
     const { data: sale, error: saleError } = await supabase.from('sales').insert([{
       payment_method: method,
       total_amount: total,
-      deposit_amount: isCustomOrder ? currentEntry : total,
+      deposit_amount: specifiedDeposit,
       balance_amount: balanceRemaining,
       payment_ref: paymentRef, 
       processed_by: staffId,
+      shop: currentTerminalShop,
+      branch_id: activeBranchNumericId,
       discount_amount: discount,
       original_total: subtotal,
       is_custom_order: isCustomOrder,
@@ -258,13 +649,14 @@ export default function KenstarPOS() {
     if (saleError) throw saleError;
 
     for (const item of cart) {
-      const itemName = item.products?.name || item.item_name;
+      const itemName = item.products?.name || item.item_name || 'Item';
       const { data: sItem } = await supabase.from('sale_items').insert([{
         sale_id: sale.id,
-        variant_id: item.id || null,
+        variant_id: String(item.id).startsWith('custom_') ? null : item.id,
         quantity: item.quantity,
         unit_price: item.price,
-        item_name: itemName
+        item_name: itemName,
+        branch_id: activeBranchNumericId
       }]).select().single();
 
       if (sItem && itemName.includes('[C]')) {
@@ -272,6 +664,7 @@ export default function KenstarPOS() {
           sale_item_id: sItem.id,
           status: requiresProcurement ? 'awaiting_materials' : 'pending',
           department: 'workshop',
+          branch_id: activeBranchNumericId,
           estimated_collection_date: productionDetails.collectionDate,
           measurements: { detail: productionDetails.measurements }
         }]);
@@ -282,6 +675,7 @@ export default function KenstarPOS() {
             custom_material_name: isNewMaterialFallback ? fallbackMaterialName : null,
             requested_by: staffId,
             status: 'pending',
+            branch_id: activeBranchNumericId,
             quantity_needed: 10, 
             notes: `Auto-generated procurement task. Customer line: ${productionDetails.customerContact}.`
           }]);
@@ -292,15 +686,22 @@ export default function KenstarPOS() {
   };
 
   const handleCashSale = async () => {
-    if (!VALID_STAFF_IDS.includes(staffId)) return toast.error("Please choose a valid cashier ID token");
+    if (!staffId) return toast.error("Please enter a valid cashier ID token");
     if (isCustomOrder && !productionDetails.collectionDate) return toast.error("Target delivery deadline tracking date is required");
     if (isCustomOrder && !selectedMaterialId && !isNewMaterialFallback) return toast.error("Please match a fabric or configure a missing raw log profile description");
-    if (!isCustomOrder && currentEntry < total) return toast.error("Insufficient hard cash provided");
+    if (currentCashTendered <= 0) return toast.error("Please enter the cash amount tendered by the customer");
+    if (isCustomOrder && currentCashTendered < specifiedDeposit) return toast.error("Tendered cash is less than the required deposit amount");
+    if (!isCustomOrder && currentCashTendered < total) return toast.error("Insufficient hard cash provided");
 
     setIsProcessing(true);
     try {
       const sale = await processSaleInDB(`CASH_${Date.now()}`, 'cash');
-      finalizeTransaction({ ...sale, amount_paid: currentEntry, change: changeDue });
+      finalizeTransaction({ 
+        ...sale, 
+        deposit_amount: specifiedDeposit,
+        amount_paid: currentCashTendered, 
+        change: changeDue 
+      });
     } catch (err: any) {
       setIsProcessing(false);
       toast.error(err.message);
@@ -318,17 +719,21 @@ export default function KenstarPOS() {
   };
 
   const triggerMpesaPush = async () => {
-    if (!VALID_STAFF_IDS.includes(staffId)) return toast.error("Cashier Staff verification required");
+    if (!staffId) return toast.error("Cashier Staff verification required");
     if (!customerPhone) return toast.error("Target payload transmission phone number is empty");
 
     setIsProcessing(true);
     const toastId = toast.loading("Broadcasting prompt messaging stack to Safaricom endpoint...");
     try {
-      const targetAmount = isCustomOrder ? (currentEntry || total) : total;
+      const targetAmount = specifiedDeposit;
       const res = await fetch('/api/stkpush', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: Math.round(targetAmount), phone: customerPhone.replace(/^0/, '254') })
+        body: JSON.stringify({ 
+          amount: Math.round(targetAmount), 
+          phone: customerPhone.replace(/^0/, '254'), 
+          branch_id: getNumericBranchId(currentTerminalShop) 
+        })
       });
       const mpesaData = await res.json();
 
@@ -365,10 +770,10 @@ export default function KenstarPOS() {
   };
 
   const startLiveTillListener = async () => {
-    if (!VALID_STAFF_IDS.includes(staffId)) return toast.error("Operator token authentication required");
+    if (!staffId) return toast.error("Operator token authentication required");
     if (isCustomOrder && !productionDetails.collectionDate) return toast.error("Target collection calendar date tracking is required");
-    
-    const targetValue = isCustomOrder ? currentEntry : total;
+
+    const targetValue = specifiedDeposit;
     if (targetValue <= 0) return toast.error("Invalid transaction total value setup processing failed");
 
     setIsProcessing(true);
@@ -405,9 +810,9 @@ export default function KenstarPOS() {
     setTimeout(() => {
       clearInterval(interval);
       if (pollingStatus === 'listening_till') {
-         setPollingStatus('idle');
-         setIsProcessing(false);
-         toast.error("Till listener check window expired.");
+        setPollingStatus('idle');
+        setIsProcessing(false);
+        toast.error("Till listener check window expired.");
       }
     }, 120000);
   };
@@ -417,48 +822,294 @@ export default function KenstarPOS() {
       
       {/* Primary Navigation Shell */}
       <aside className="w-20 bg-slate-900 flex flex-col items-center py-8 gap-6 flex-shrink-0">
-        <button onClick={() => { setActiveTab('pos'); setCurrentScreen('catalog'); }} className={`p-3 rounded-2xl transition-all ${activeTab === 'pos' ? 'bg-emerald-500 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}><ShoppingCart size={24}/></button>
-        <button onClick={() => { setActiveTab('orders'); }} className={`p-3 rounded-2xl transition-all ${activeTab === 'orders' ? 'bg-emerald-500 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}><ClipboardList size={24}/></button>
-        <button onClick={() => { setActiveTab('stock'); }} className={`p-3 rounded-2xl transition-all ${activeTab === 'stock' ? 'bg-emerald-500 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}><Box size={24}/></button>
+        
+        {/* Terminal Shop Switcher with Role Access Enforcement */}
+        <div className="flex flex-col gap-1 w-full px-2">
+          <button
+            onClick={() => switchBranchContext('shop-315')}
+            className={`p-2 rounded-xl text-[8px] font-black uppercase flex flex-col items-center gap-1 ${
+              currentTerminalShop === 'shop-315' || currentTerminalShop === '315' ? 'bg-[#007a43] text-white' : 'text-slate-400 hover:text-white'
+            }`}
+            title="Shop 315 Terminal"
+          >
+            <ShoppingBag size={14} /> 315
+          </button>
+          <button
+            onClick={() => switchBranchContext('stage')}
+            className={`p-2 rounded-xl text-[8px] font-black uppercase flex flex-col items-center gap-1 ${
+              currentTerminalShop === 'stage' || currentTerminalShop === 'Stage Outlet' ? 'bg-[#007a43] text-white' : 'text-slate-400 hover:text-white'
+            }`}
+            title="Stage Outlet Terminal"
+          >
+            <Store size={14} /> Stage
+          </button>
+          <button
+            onClick={() => switchBranchContext('store-172')}
+            className={`p-2 rounded-xl text-[8px] font-black uppercase flex flex-col items-center gap-1 ${
+              currentTerminalShop === 'store-172' ? 'bg-[#007a43] text-white' : 'text-slate-400 hover:text-white'
+            }`}
+            title="Store 172 Terminal"
+          >
+            <Package size={14} /> Store 172
+          </button>
+        </div>
+
+        <div className="w-8 h-px bg-slate-800 my-2" />
+
+        {/* POS Tab Button */}
+        {canAccessPOS && (
+          <button 
+            onClick={() => { setActiveTab('pos'); setCurrentScreen('catalog'); }} 
+            className={`p-3 rounded-2xl transition-all ${activeTab === 'pos' ? 'bg-emerald-500 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}
+            title="POS Terminal"
+          >
+            <ShoppingCart size={24}/>
+          </button>
+        )}
+
+        {/* Refund & Returns Tab (Manager Cashouts) */}
+        <button 
+          onClick={() => { setActiveTab('refunds'); }} 
+          className={`p-3 rounded-2xl transition-all ${activeTab === 'refunds' ? 'bg-amber-500 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}
+          title="Refunds & Returns Center (Manager Restricted)"
+        >
+          <RotateCcw size={24}/>
+        </button>
+
+        {/* Workshop Orders / Tracking Button */}
+        {canTrackOrders && (
+          <button 
+            onClick={() => { setActiveTab('orders'); }} 
+            className={`p-3 rounded-2xl transition-all ${activeTab === 'orders' ? 'bg-emerald-500 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}
+            title="Workshop Custom Blueprint Orders"
+          >
+            <ClipboardList size={24}/>
+          </button>
+        )}
+
+        {/* Counter Stock & Raw Materials Button */}
+        {canAccessStock && (
+          <button 
+            onClick={() => { setActiveTab('stock'); }} 
+            className={`p-3 rounded-2xl transition-all ${activeTab === 'stock' ? 'bg-emerald-500 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}
+            title="Counter & Raw Material Stock"
+          >
+            <Box size={24}/>
+          </button>
+        )}
+
       </aside>
 
       <main className="flex-1 flex flex-col overflow-hidden">
-        {/* Universal Top Header Container component */}
+        
+        {/* Universal Top Header Container Component */}
         <header className="h-20 bg-white border-b px-10 flex justify-between items-center shadow-sm flex-shrink-0">
-          <h1 className="text-xl font-black italic tracking-tighter">KENSTAR <span className="text-emerald-600">OPS</span></h1>
+          <div className="flex items-center gap-4">
+            <h1 className="text-xl font-black italic tracking-tighter">
+              KENSTAR <span className="text-emerald-600">OPS</span>
+            </h1>
+            <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-black px-3 py-1 rounded-full uppercase">
+              Terminal: {currentTerminalShop}
+            </span>
+          </div>
+
           {activeTab === 'pos' && currentScreen === 'catalog' && (
-            <div className="relative w-96">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18}/>
-              <input placeholder="Search catalog items..." className="w-full bg-slate-100 rounded-2xl pl-12 pr-4 py-3 outline-none font-medium text-sm" onChange={(e) => setSearch(e.target.value)} />
+            <div className="flex items-center gap-3">
+              {/* Barcode Scanner Input Toggle */}
+              <form onSubmit={handleBarcodeScan} className="relative w-80">
+                <ScanBarcode className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18}/>
+                <input 
+                  ref={scannerInputRef}
+                  placeholder="Scan SKU / Barcode..." 
+                  className="w-full bg-slate-100 rounded-2xl pl-12 pr-4 py-2.5 outline-none font-medium text-xs border border-slate-200 focus:border-emerald-600 focus:bg-white" 
+                  value={barcodeInput}
+                  onChange={(e) => setBarcodeInput(e.target.value)} 
+                />
+              </form>
+
+              <div className="relative w-72">
+                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18}/>
+                <input 
+                  placeholder="Search catalog name..." 
+                  className="w-full bg-slate-100 rounded-2xl pl-12 pr-4 py-2.5 outline-none font-medium text-xs border border-slate-200 focus:border-emerald-600 focus:bg-white" 
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)} 
+                />
+              </div>
             </div>
           )}
-          <div className="flex items-center gap-3 bg-slate-100 px-4 py-2 rounded-xl border">
-             <ShieldCheck size={16} className="text-emerald-600"/>
-             <span className="text-xs font-black tracking-widest">{staffId || "WORKSTATION ACTIVE"}</span>
+
+          <div className="flex items-center gap-3">
+            {isInstallable && (
+              <button 
+                onClick={handleInstallApp}
+                className="flex items-center gap-2 bg-slate-900 hover:bg-emerald-600 text-white text-xs font-black px-4 py-2 rounded-xl transition-all shadow-sm"
+              >
+                <Download size={14}/> Install App
+              </button>
+            )}
+
+            <div className="flex items-center gap-3 bg-slate-100 px-4 py-2 rounded-xl border">
+               <ShieldCheck size={16} className="text-emerald-600"/>
+               <span className="text-xs font-black tracking-widest">{staffId || "WORKSTATION ACTIVE"}</span>
+            </div>
           </div>
         </header>
 
-        {/* Tab Subsystem Routing Panels */}
-        {activeTab === 'stock' && (
-          <div className="flex-1 p-8 grid grid-cols-1 md:grid-cols-2 gap-8 overflow-y-auto">
-            <div className="bg-white p-6 rounded-3xl border shadow-sm flex flex-col">
-              <div className="flex items-center gap-2 mb-4 border-b pb-3">
-                <Package className="text-emerald-600" size={20}/>
-                <h3 className="font-black text-sm uppercase tracking-tight">Active Retail Counter Stock</h3>
+        {/* Tab Subsystem Routing Panels: REFUNDS & CASHOUTS (Manager Restricted) */}
+        {activeTab === 'refunds' && (
+          <div className="flex-1 p-8 grid grid-cols-1 lg:grid-cols-3 gap-8 overflow-y-auto">
+            <div className="lg:col-span-2 bg-white p-6 rounded-3xl border shadow-sm space-y-4">
+              <div className="flex justify-between items-center border-b pb-3">
+                <h3 className="font-black text-sm uppercase tracking-tight flex items-center gap-2 text-slate-800">
+                  <RotateCcw className="text-amber-600" size={18}/> Recent Sales Transactions
+                </h3>
+                <span className="text-xs font-bold text-slate-400">Select order to initiate refund</span>
               </div>
-              <div className="divide-y overflow-y-auto flex-1">
-                {items.map(item => (
-                  <div key={item.id} className="py-3 flex justify-between items-center text-sm">
+
+              <div className="divide-y overflow-y-auto max-h-[550px]">
+                {allSalesForRefund.map(s => (
+                  <div 
+                    key={s.id} 
+                    onClick={() => setSelectedSaleForRefund(s)}
+                    className={`p-4 rounded-2xl cursor-pointer transition-all flex justify-between items-center ${
+                      selectedSaleForRefund?.id === s.id ? 'bg-amber-50 border border-amber-300' : 'hover:bg-slate-50'
+                    }`}
+                  >
                     <div>
-                      <p className="font-black uppercase text-xs text-slate-800">{item.products?.name}</p>
-                      <p className="text-[10px] text-slate-400 font-bold">SIZE ASSIGNMENT: {item.size}</p>
+                      <div className="flex items-center gap-2">
+                        <span className="font-black text-xs uppercase text-slate-900">{s.payment_ref}</span>
+                        <span className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${s.status === 'refunded' ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                          {s.status || 'completed'}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 font-bold mt-1">Processed by: {s.processed_by} | {new Date(s.created_at).toLocaleString()}</p>
                     </div>
                     <div className="text-right">
-                      <p className="font-black text-slate-900">KES {item.price.toLocaleString()}</p>
-                      <span className={`text-[11px] font-black px-2 py-0.5 rounded ${item.stock_quantity <= 0 ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-600'}`}>{item.stock_quantity} units remaining</span>
+                      <p className="font-black text-sm text-slate-900">KES {s.total_amount.toLocaleString()}</p>
+                      <span className="text-[10px] font-bold text-slate-500 uppercase">{s.payment_method}</span>
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+
+            {/* Refund Authorization Panel */}
+            <div className="bg-white p-6 rounded-3xl border shadow-sm space-y-6">
+              <div className="flex items-center gap-2 border-b pb-3">
+                <ShieldAlert className="text-red-600" size={20}/>
+                <h3 className="font-black text-sm uppercase tracking-tight text-slate-800">Manager Authorization</h3>
+              </div>
+
+              {!isManagerOrAdmin && (
+                <div className="p-4 bg-amber-50 text-amber-800 border border-amber-200 rounded-2xl text-xs font-semibold">
+                  Notice: Only managers or executives can execute refund payouts. Authorization is verified via your staff rights portal profile.
+                </div>
+              )}
+
+              {selectedSaleForRefund ? (
+                <div className="space-y-4">
+                  <div className="p-4 bg-slate-50 rounded-2xl border space-y-1">
+                    <p className="text-[10px] font-black text-slate-400 uppercase">Selected Order</p>
+                    <p className="font-black text-sm text-slate-800">{selectedSaleForRefund.payment_ref}</p>
+                    <p className="text-xs font-black text-emerald-600">Total: KES {selectedSaleForRefund.total_amount.toLocaleString()}</p>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Reason for Decline / Refund</label>
+                    <textarea 
+                      rows={3}
+                      placeholder="e.g. Customer declined purchase after stock inspection..."
+                      className="w-full bg-slate-50 border p-3 rounded-xl text-xs font-medium outline-none focus:border-slate-800"
+                      value={refundReason}
+                      onChange={e => setRefundReason(e.target.value)}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Manager Staff ID Token</label>
+                    <input 
+                      type="text"
+                      placeholder="Enter Staff ID (e.g. KU012)"
+                      className="w-full bg-slate-50 border p-3 rounded-xl text-xs font-bold outline-none uppercase"
+                      value={managerIdToken}
+                      onChange={e => setManagerIdToken(e.target.value)}
+                    />
+                  </div>
+
+                  <button
+                    onClick={handleProcessRefund}
+                    disabled={isProcessingRefund || selectedSaleForRefund.status === 'refunded'}
+                    className="w-full bg-red-600 hover:bg-red-700 disabled:bg-slate-200 text-white font-black uppercase text-xs py-4 rounded-2xl transition-all shadow-md flex items-center justify-center gap-2"
+                  >
+                    {isProcessingRefund ? <Loader2 className="animate-spin" size={16}/> : <DollarSign size={16}/>}
+                    {selectedSaleForRefund.status === 'refunded' ? 'Already Refunded' : 'Authorize & Cashout Refund'}
+                  </button>
+                </div>
+              ) : (
+                <div className="py-20 text-center text-slate-400 text-xs font-bold uppercase">
+                  Select a past sale record from the ledger to initiate a refund request.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Tab Subsystem Routing Panels: STOCK */}
+        {activeTab === 'stock' && canAccessStock && (
+          <div className="flex-1 p-8 grid grid-cols-1 md:grid-cols-2 gap-8 overflow-y-auto">
+            <div className="bg-white p-6 rounded-3xl border shadow-sm flex flex-col">
+              <div className="flex items-center justify-between mb-4 border-b pb-3">
+                <div className="flex items-center gap-2">
+                  <Package className="text-emerald-600" size={20}/>
+                  <h3 className="font-black text-sm uppercase tracking-tight">
+                    Retail Counter Stock ({currentTerminalShop})
+                  </h3>
+                </div>
+
+                {/* Cross-Branch Stock Transfer Trigger (Open to All Cashiers) */}
+                <button 
+                  onClick={() => setTransferModalOpen(true)}
+                  className="flex items-center gap-1 text-[10px] font-black uppercase bg-slate-900 text-white px-3 py-1.5 rounded-xl hover:bg-emerald-600 transition-all"
+                >
+                  <ArrowRightLeft size={12}/> Branch Transfer
+                </button>
+              </div>
+
+              <div className="divide-y overflow-y-auto flex-1">
+                {items.map(item => {
+                  const shopStock = getBranchStock(item, currentTerminalShop);
+                  const stock315 = getBranchStock(item, 'shop-315');
+                  const stockStage = getBranchStock(item, 'stage');
+                  const stock172 = getBranchStock(item, 'store-172');
+
+                  return (
+                    <div key={item.id} className="py-3 flex justify-between items-center text-sm">
+                      <div>
+                        <p className="font-black uppercase text-xs text-slate-800">{item.products?.name}</p>
+                        <p className="text-[10px] text-slate-400 font-bold">SKU: {item.sku || 'N/A'} | SIZE: {item.size || 'STD'}</p>
+                        <div className="flex gap-2 text-[9px] font-bold text-slate-500 mt-0.5">
+                          <span>315: {stock315}</span> | <span>Stage: {stockStage}</span> | <span>172: {stock172}</span>
+                        </div>
+                      </div>
+                      <div className="text-right flex items-center gap-4">
+                        <div>
+                          <p className="font-black text-slate-900">KES {(item.price || 0).toLocaleString()}</p>
+                          <span className={`text-[11px] font-black px-2 py-0.5 rounded ${shopStock <= 0 ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-600'}`}>
+                            {shopStock} units
+                          </span>
+                        </div>
+                        <button 
+                          onClick={() => { setSelectedTransferItem(item); setTransferModalOpen(true); }}
+                          className="p-2 bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-700 rounded-lg text-xs"
+                          title="Transfer Stock from Other Branch"
+                        >
+                          <ArrowRightLeft size={14}/>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -484,56 +1135,201 @@ export default function KenstarPOS() {
           </div>
         )}
 
-        {activeTab === 'orders' && (
+        {/* Tab Subsystem Routing Panels: ORDERS & COLLECTION HUB */}
+        {activeTab === 'orders' && canTrackOrders && (
           <div className="flex-1 p-8 space-y-6 overflow-y-auto">
-            <h2 className="text-lg font-black uppercase tracking-tight">Active Workshop Custom Blueprint Production Logs</h2>
+            {/* Header & Quick Search Bar */}
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-3xl border shadow-sm">
+              <div>
+                <h2 className="text-lg font-black uppercase tracking-tight text-slate-800">
+                  Workshop Production Hub & Custom Collection ({currentTerminalShop})
+                </h2>
+                <p className="text-xs font-semibold text-slate-400">
+                  Track stage progress, update production steps, and process balance collections.
+                </p>
+              </div>
+
+              {/* Fast Receipt / Phone Search Filter */}
+              <div className="relative w-full md:w-80">
+                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16}/>
+                <input 
+                  placeholder="Scan / Search Receipt Ref or Phone..." 
+                  className="w-full bg-slate-50 border p-3 pl-10 rounded-xl text-xs font-bold outline-none focus:border-emerald-600"
+                  value={collectionSearchInput}
+                  onChange={e => setCollectionSearchInput(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Production & Collection Data Table */}
             <div className="bg-white rounded-3xl border shadow-sm overflow-hidden">
               <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50 border-b text-[10px] font-black uppercase text-slate-400">
                   <tr>
-                    <th className="p-6">Target Timeline</th>
-                    <th className="p-6">Dimensions / Specs</th>
-                    <th className="p-6">Financial Balance Matrix</th>
-                    <th className="p-6">Status Log</th>
+                    <th className="p-6">Receipt Ref / Customer Phone</th>
+                    <th className="p-6">Collection Date</th>
+                    <th className="p-6">Measurements & Fabric</th>
+                    <th className="p-6">Collection Status</th>
+                    <th className="p-6">Balance Due / Total</th>
+                    <th className="p-6 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {dbOrders.map(order => {
-                    const specs = order.production_specs ? JSON.parse(order.production_specs) : {};
-                    return (
-                      <tr key={order.id} className="hover:bg-slate-50/50">
-                        <td className="p-6 font-black text-slate-800">{order.collection_date || "Not set"}</td>
-                        <td className="p-6">
-                          <p className="font-bold text-slate-700 uppercase text-xs">{specs.measurements || "No measurements structured"}</p>
-                          <p className="text-xs text-slate-400 mt-0.5 font-bold uppercase">Component Fabric allocation: {specs.allocatedMaterial}</p>
-                          <span className="text-emerald-600 font-black text-xs block mt-1">📞 {specs.customerContact || "None"}</span>
-                        </td>
-                        <td className="p-6 font-black text-slate-900">KES {order.total_amount.toLocaleString()}</td>
-                        <td className="p-6">
-                          <span className="text-[10px] font-black px-3 py-1 bg-amber-100 text-amber-800 rounded-full uppercase">{order.collection_status}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {dbOrders
+                    .filter(order => {
+                      if (!collectionSearchInput.trim()) return true;
+                      const q = collectionSearchInput.toLowerCase();
+                      const specs = order.production_specs ? JSON.parse(order.production_specs) : {};
+                      return (
+                        order.payment_ref?.toLowerCase().includes(q) ||
+                        specs.customerContact?.toLowerCase().includes(q)
+                      );
+                    })
+                    .map(order => {
+                      const specs = order.production_specs ? JSON.parse(order.production_specs) : {};
+                      const liveStatus = getLiveOrderStatus(order);
+                      const isCollected = liveStatus === 'collected';
+                      const balanceDue = order.balance_amount || 0;
+
+                      // Status Badge Formatting
+                      const getStatusBadge = (status: string) => {
+                        switch (status) {
+                          case 'collected':
+                            return <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full font-black text-[10px] uppercase">Collected</span>;
+                          case 'ready':
+                            return <span className="px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full font-black text-[10px] uppercase animate-pulse">Ready for Pickup</span>;
+                          case 'stitching':
+                            return <span className="px-3 py-1 bg-blue-100 text-blue-800 rounded-full font-black text-[10px] uppercase">In Stitching</span>;
+                          case 'cutting':
+                            return <span className="px-3 py-1 bg-purple-100 text-purple-800 rounded-full font-black text-[10px] uppercase">In Cutting</span>;
+                          case 'awaiting_materials':
+                            return <span className="px-3 py-1 bg-red-100 text-red-800 rounded-full font-black text-[10px] uppercase">Awaiting Materials</span>;
+                          default:
+                            return <span className="px-3 py-1 bg-amber-100 text-amber-800 rounded-full font-black text-[10px] uppercase">Pending Production</span>;
+                        }
+                      };
+
+                      return (
+                        <tr key={order.id} className="hover:bg-slate-50/50 transition-all">
+                          {/* Receipt Ref & Contact */}
+                          <td className="p-6">
+                            <p className="font-black text-xs text-slate-900 uppercase">{order.payment_ref}</p>
+                            <p className="text-xs text-emerald-600 font-bold mt-1">📞 {specs.customerContact || "No Phone"}</p>
+                            <span className="text-[9px] font-bold text-slate-400 block mt-0.5">Staff: {order.processed_by || 'N/A'}</span>
+                          </td>
+
+                          {/* Collection Date */}
+                          <td className="p-6 font-black text-xs text-slate-800">
+                            {order.collection_date || "Not Set"}
+                          </td>
+
+                          {/* Measurements & Fabric */}
+                          <td className="p-6">
+                            <p className="font-bold text-slate-800 uppercase text-xs">{specs.measurements || "No specs"}</p>
+                            <p className="text-[10px] text-slate-400 font-bold uppercase mt-0.5">Fabric: {specs.allocatedMaterial || "None"}</p>
+                          </td>
+
+                          {/* Collection Status Badge */}
+                          <td className="p-6">
+                            {getStatusBadge(liveStatus)}
+                          </td>
+
+                          {/* Financial Balance Matrix */}
+                          <td className="p-6">
+                            <p className="font-black text-xs text-slate-900">Total: KES {order.total_amount?.toLocaleString()}</p>
+                            <p className="text-[10px] font-bold text-slate-400">Deposit: KES {(order.deposit_amount || 0).toLocaleString()}</p>
+                            <p className={`text-xs font-black mt-0.5 ${balanceDue > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                              {balanceDue > 0 ? `Due: KES ${balanceDue.toLocaleString()}` : 'Fully Paid'}
+                            </p>
+                          </td>
+
+                          {/* Actions Hub */}
+                          <td className="p-6 text-right">
+                            <div className="flex items-center justify-end gap-2">
+                              {!isCollected && (
+                                <select 
+                                  className="bg-slate-100 border text-[10px] font-black uppercase p-2 rounded-xl outline-none"
+                                  value={order.collection_status || 'to_collect'}
+                                  onChange={async (e) => {
+                                    const nextStatus = e.target.value;
+                                    await supabase.from('sales').update({ collection_status: nextStatus }).eq('id', order.id);
+                                    
+                                    if (order.production_tasks && order.production_tasks.length > 0) {
+                                      await supabase.from('production_tasks').update({ status: nextStatus }).eq('id', order.production_tasks[0].id);
+                                    }
+
+                                    toast.success(`Status updated to: ${nextStatus.toUpperCase()}`);
+                                    loadOrders();
+                                  }}
+                                >
+                                  <option value="to_collect">Pending</option>
+                                  <option value="cutting">Cutting</option>
+                                  <option value="stitching">Stitching</option>
+                                  <option value="ready">Ready for Pickup</option>
+                                </select>
+                              )}
+
+                              {!isCollected && (
+                                <button
+                                  onClick={() => setActiveCollectionOrder(order)}
+                                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-xl font-black text-[10px] uppercase flex items-center gap-1 shadow-sm transition-all"
+                                >
+                                  <CheckCircle2 size={12}/> Process Pickup
+                                </button>
+                              )}
+
+                              {isCollected && (
+                                <span className="text-[10px] font-black text-slate-400 uppercase">Order Dispatched</span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                  {dbOrders.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="p-12 text-center text-slate-400 text-xs font-bold uppercase">
+                        No active custom production logs logged for {currentTerminalShop}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
           </div>
         )}
 
-        {activeTab === 'pos' && currentScreen === 'catalog' && (
+        {/* Tab Subsystem Routing Panels: CATALOG / POS */}
+        {activeTab === 'pos' && canAccessPOS && currentScreen === 'catalog' && (
           <div className="flex-1 flex p-6 gap-6 overflow-hidden">
             <div className="flex-[1.5] flex flex-col gap-6 overflow-hidden">
               
               <div className="bg-white p-4 rounded-3xl border shadow-sm flex gap-4 items-center flex-shrink-0">
                 <div className="p-2 bg-emerald-50 text-emerald-600 rounded-lg"><Ruler size={20}/></div>
-                <input placeholder="Custom Item (e.g., [C] Tailored Uniform Set Shirt)" className="flex-1 bg-slate-50 rounded-xl px-4 py-3 outline-none text-sm font-semibold" value={customName} onChange={e => setCustomName(e.target.value)} />
-                <input placeholder="Price KES" className="w-36 bg-slate-50 rounded-xl px-4 py-3 outline-none text-sm font-black text-emerald-600" type="number" value={customPrice} onChange={e => setCustomPrice(e.target.value)} />
-                <button onClick={() => {
-                  if(!customName || !customPrice) return;
-                  setCart([...cart, { cartId: Date.now(), item_name: customName.startsWith('[C]') ? customName : `[C] ${customName}`, price: parseFloat(customPrice), quantity: 1 }]);
-                  setCustomName(''); setCustomPrice('');
-                }} className="bg-slate-900 hover:bg-emerald-600 text-white px-6 py-3 rounded-xl font-black uppercase text-[10px] tracking-wider transition-all">Add Design</button>
+                <input 
+                  placeholder="Custom Item (e.g., [C] Tailored Uniform Set Shirt)" 
+                  className="flex-1 bg-slate-50 rounded-xl px-4 py-3 outline-none text-sm font-semibold" 
+                  value={customName} 
+                  onChange={e => setCustomName(e.target.value)} 
+                />
+                <input 
+                  placeholder="Price KES" 
+                  className="w-36 bg-slate-50 rounded-xl px-4 py-3 outline-none text-sm font-black text-emerald-600" 
+                  type="number" 
+                  value={customPrice} 
+                  onChange={e => setCustomPrice(e.target.value)} 
+                />
+                <button 
+                  onClick={() => {
+                    if(!customName || !customPrice) return;
+                    setCart([...cart, { cartId: Date.now(), item_name: customName.startsWith('[C]') ? customName : `[C] ${customName}`, price: parseFloat(customPrice), quantity: 1 }]);
+                    setCustomName(''); setCustomPrice('');
+                  }} 
+                  className="bg-slate-900 hover:bg-emerald-600 text-white px-6 py-3 rounded-xl font-black uppercase text-[10px] tracking-wider transition-all"
+                >
+                  Add Design
+                </button>
               </div>
 
               {heldSales.length > 0 && (
@@ -546,28 +1342,63 @@ export default function KenstarPOS() {
               )}
 
               <div className="bg-white rounded-3xl border shadow-sm flex-1 overflow-auto p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 auto-rows-max">
-                {items.filter(i => i.products?.name.toLowerCase().includes(search.toLowerCase())).map(item => (
-                  <div key={item.id} className="border rounded-2xl p-5 flex flex-col justify-between bg-white hover:border-slate-400 transition-all">
-                    <div>
-                      <div className="flex justify-between items-start mb-2">
-                        <h4 className="font-black text-xs uppercase text-slate-800 tracking-tight line-clamp-2">{item.products?.name}</h4>
-                        <span className="bg-slate-100 text-[9px] font-black px-2 py-0.5 rounded text-slate-600 uppercase flex-shrink-0">SZ {item.size}</span>
+                {items.filter(i => (i.products?.name || i.item_name || '').toLowerCase().includes(search.toLowerCase())).map(item => {
+                  const shopStock = getBranchStock(item, currentTerminalShop);
+                  const stock315 = getBranchStock(item, 'shop-315');
+                  const stockStage = getBranchStock(item, 'stage');
+                  const stock172 = getBranchStock(item, 'store-172');
+                  const isOutLocally = !item.products?.name?.includes('[C]') && shopStock <= 0;
+
+                  return (
+                    <div key={item.id} className="border rounded-2xl p-5 flex flex-col justify-between bg-white hover:border-slate-400 transition-all">
+                      <div>
+                        <div className="flex justify-between items-start mb-2">
+                          <h4 className="font-black text-xs uppercase text-slate-800 tracking-tight line-clamp-2">{item.products?.name || item.item_name}</h4>
+                          <span className="bg-slate-100 text-[9px] font-black px-2 py-0.5 rounded text-slate-600 uppercase flex-shrink-0">SZ {item.size || 'STD'}</span>
+                        </div>
+                        <p className="text-base font-black text-emerald-600 mb-2">KES {(item.price || 0).toLocaleString()}</p>
+                        
+                        {/* Multi-Branch Stock Overview Pill */}
+                        <div className="flex items-center gap-1.5 text-[9px] font-bold text-slate-500 bg-slate-50 p-1.5 rounded-lg border mb-3">
+                          <span>315: <b>{stock315}</b></span> | 
+                          <span>Stage: <b>{stockStage}</b></span> | 
+                          <span>172: <b>{stock172}</b></span>
+                        </div>
                       </div>
-                      <p className="text-base font-black text-emerald-600 mb-4">KES {item.price.toLocaleString()}</p>
+
+                      <div className="flex justify-between items-center pt-3 border-t">
+                        <span className={`text-[10px] font-bold ${isOutLocally ? 'text-red-500 font-black' : 'text-slate-400'}`}>
+                          {isOutLocally ? 'Out locally' : `In ${currentTerminalShop}: ${shopStock} pcs`}
+                        </span>
+
+                        <div className="flex items-center gap-2">
+                          {isOutLocally && (
+                            <button 
+                              onClick={() => { setSelectedTransferItem(item); setTransferModalOpen(true); }}
+                              className="bg-amber-100 hover:bg-amber-200 text-amber-800 p-2 rounded-xl transition-all"
+                              title="Transfer Stock from another branch"
+                            >
+                              <ArrowRightLeft size={14}/>
+                            </button>
+                          )}
+                          <button 
+                            onClick={() => addToCart(item)} 
+                            className="bg-slate-900 text-white p-2 rounded-xl hover:bg-emerald-600 transition-colors"
+                          >
+                            <Plus size={14}/>
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex justify-between items-center pt-3 border-t">
-                      <span className="text-[10px] font-bold text-slate-400">In Counter: {item.stock_quantity} units</span>
-                      <button onClick={() => addToCart(item)} className="bg-slate-900 text-white p-2 rounded-xl hover:bg-emerald-600 transition-colors"><Plus size={14}/></button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
             <div className="w-[400px] bg-white border rounded-[2.5rem] shadow-xl flex flex-col overflow-hidden flex-shrink-0">
               <div className="p-8 flex-1 overflow-y-auto">
                 <div className="flex justify-between items-center mb-4">
-                  <h3 className="text-sm font-black uppercase tracking-wider text-slate-400">Basket Check</h3>
+                  <h3 className="text-sm font-black uppercase tracking-wider text-slate-400">Basket Check ({currentTerminalShop})</h3>
                   <button onClick={handleHoldSale} disabled={cart.length === 0} className="text-[9px] font-black tracking-wider bg-orange-100 hover:bg-orange-200 text-orange-700 px-3 py-1.5 rounded-xl uppercase transition-all disabled:opacity-50">Hold Sale</button>
                 </div>
                 <div className="space-y-3">
@@ -584,10 +1415,10 @@ export default function KenstarPOS() {
               </div>
 
               <div className="p-8 bg-slate-50 border-t space-y-4">
-                 <div className="flex justify-between items-center">
-                   <span className="text-[10px] font-black uppercase text-slate-400">Discount </span>
-                   <input className="w-24 bg-white border rounded-lg px-2 py-1 text-right font-black text-xs" type="number" value={discount} onChange={e => setDiscount(parseFloat(e.target.value) || 0)} />
-                 </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] font-black uppercase text-slate-400">Discount </span>
+                  <input className="w-24 bg-white border rounded-lg px-2 py-1 text-right font-black text-xs" type="number" value={discount} onChange={e => setDiscount(parseFloat(e.target.value) || 0)} />
+                </div>
                 <p className="text-2xl font-black text-slate-900 text-right tracking-tight">KES {total.toLocaleString()}</p>
                 <button onClick={() => setCurrentScreen('checkout')} disabled={cart.length === 0} className="w-full bg-slate-900 text-white py-4 rounded-2xl font-black uppercase text-xs hover:bg-emerald-600 transition-all shadow-md">Complete Sale</button>
               </div>
@@ -595,8 +1426,8 @@ export default function KenstarPOS() {
           </div>
         )}
 
-        {/* 🚀 Dedicated Full-Screen Scrollable Configurator & Checkout Module Workspace */}
-        {activeTab === 'pos' && currentScreen === 'checkout' && (
+        {/* Dedicated Full-Screen Checkout Module Workspace */}
+        {activeTab === 'pos' && canAccessPOS && currentScreen === 'checkout' && (
           <div className="flex-1 bg-white overflow-y-auto p-12 space-y-8 animate-in slide-in-from-bottom duration-200">
              
              <div className="flex items-center justify-between border-b pb-6">
@@ -604,7 +1435,7 @@ export default function KenstarPOS() {
                    <ArrowLeft size={14}/> Back to Catalog Screen
                 </button>
                 <div className="text-right">
-                   <span className="text-[10px] font-black uppercase text-slate-400 block">Net Grand Total</span>
+                   <span className="text-[10px] font-black uppercase text-slate-400 block">Net Grand Total ({currentTerminalShop})</span>
                    <h2 className="text-3xl font-black text-emerald-600">KES {total.toLocaleString()}</h2>
                 </div>
              </div>
@@ -616,16 +1447,21 @@ export default function KenstarPOS() {
                       <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest block">Verified Cashier Signature Identity Token</label>
                       <div className="flex items-center gap-3 bg-slate-800 rounded-xl px-4 py-1 border border-slate-700">
                         <User className="text-emerald-400" size={18}/>
-                        <select className="bg-transparent text-white font-bold text-sm w-full outline-none py-3" value={staffId} onChange={e => setStaffId(e.target.value)}>
-                          <option value="" className="text-slate-900">-- Select Cashier ID --</option>
-                          {VALID_STAFF_IDS.map(id => <option key={id} value={id} className="text-slate-900">{id}</option>)}
-                        </select>
+                        <input 
+                          type="text"
+                          placeholder="Enter Staff ID (e.g. KU012)"
+                          className="bg-transparent text-white font-bold text-sm w-full outline-none py-3 uppercase"
+                          value={staffId} 
+                          onChange={e => setStaffId(e.target.value)} 
+                        />
                       </div>
                    </div>
 
                    {isCustomOrder && (
                      <div className="p-8 bg-slate-50 rounded-3xl border space-y-6">
-                        <h3 className="text-xs font-black uppercase text-slate-700 tracking-wider flex items-center gap-2 border-b pb-3"><Ruler size={16} className="text-emerald-600"/> WORKSHOP CUSTOM CONFIG & SCHEDULING</h3>
+                        <h3 className="text-xs font-black uppercase text-slate-700 tracking-wider flex items-center gap-2 border-b pb-3">
+                          <Ruler size={16} className="text-emerald-600"/> WORKSHOP CUSTOM CONFIG & SCHEDULING
+                        </h3>
                         
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                            <div className="space-y-1">
@@ -750,7 +1586,7 @@ export default function KenstarPOS() {
                                         {isCustomOrder && (
                                            <div className="space-y-1">
                                               <label className="text-[10px] font-black text-slate-400 uppercase">Deposit Value Collected</label>
-                                              <input placeholder="Deposit Price KES" className="w-full bg-white p-3.5 rounded-xl font-black text-center text-sm border outline-none" type="number" value={amountPaid} onChange={e => setAmountPaid(e.target.value)} />
+                                              <input placeholder="Deposit Price KES" className="w-full bg-white p-3.5 rounded-xl font-black text-center text-sm border outline-none" type="number" value={depositAmount} onChange={e => setDepositAmount(e.target.value)} />
                                            </div>
                                         )}
                                         <input placeholder="Phone Line (07XXXXXXXX)" className="w-full bg-white p-4 rounded-xl font-black text-center text-base border outline-none focus:border-slate-900" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} />
@@ -763,7 +1599,7 @@ export default function KenstarPOS() {
                                   {isCustomOrder && (
                                      <div className="space-y-1">
                                         <label className="text-[10px] font-black text-slate-400 uppercase">Deposit Value Collected</label>
-                                        <input placeholder="Deposit Amount Value KES" className="w-full bg-white p-3.5 rounded-xl font-black text-center text-sm border outline-none" type="number" value={amountPaid} onChange={e => setAmountPaid(e.target.value)} />
+                                        <input placeholder="Deposit Amount Value KES" className="w-full bg-white p-3.5 rounded-xl font-black text-center text-sm border outline-none" type="number" value={depositAmount} onChange={e => setDepositAmount(e.target.value)} />
                                      </div>
                                   )}
 
@@ -771,7 +1607,7 @@ export default function KenstarPOS() {
                                      <div className="p-6 bg-emerald-50 rounded-2xl border border-emerald-200 text-center space-y-4">
                                         <div className="flex justify-center text-emerald-600"><Clock className="animate-spin" size={24}/></div>
                                         <p className="font-black text-emerald-800 text-[10px] tracking-wider uppercase">Listening to Incoming Till Payments Ledger...</p>
-                                        <p className="text-[11px] font-bold text-slate-500">Ask client to pay KES {isCustomOrder ? currentEntry : total} to Buy Goods Till Number.</p>
+                                        <p className="text-[11px] font-bold text-slate-500">Ask client to pay KES {specifiedDeposit} to Buy Goods Till Number.</p>
                                         <button onClick={handleCancelGatewayPolling} className="w-full bg-red-100 hover:bg-red-200 text-red-700 text-[10px] font-black uppercase py-2 rounded-xl flex items-center justify-center gap-1 transition-all">
                                            <RotateCcw size={12}/> Abort Listener
                                         </button>
@@ -791,13 +1627,27 @@ export default function KenstarPOS() {
                          </div>
                       ) : (
                          <div className="space-y-4 pt-2">
+                            {isCustomOrder && (
+                               <div>
+                                  <label className="text-[10px] font-black text-slate-400 uppercase mb-1 block">Deposit Amount Required (KES)</label>
+                                  <input placeholder="e.g. 400" className="w-full bg-white p-4 rounded-xl font-black text-lg text-center border outline-none focus:border-emerald-600 text-slate-900" type="number" value={depositAmount} onChange={e => setDepositAmount(e.target.value)} />
+                               </div>
+                            )}
                             <div>
-                               <label className="text-[10px] font-black text-slate-400 uppercase mb-1 block">Tendered Cash Value</label>
+                               <label className="text-[10px] font-black text-slate-400 uppercase mb-1 block">Hard Cash Tendered by Customer (KES)</label>
                                <input placeholder="0.00" className="w-full bg-white p-4 rounded-xl font-black text-xl text-center border outline-none focus:border-emerald-600 text-slate-900" type="number" value={amountPaid} onChange={e => setAmountPaid(e.target.value)} />
                             </div>
-                            <div className="bg-slate-900 text-white p-4 rounded-xl flex justify-between items-center">
-                               <span className="text-[9px] font-black uppercase text-slate-400">{isCustomOrder ? 'Balance Outstanding' : 'Change Due Back'}</span>
-                               <span className="text-sm font-black">KES {(isCustomOrder ? balanceRemaining : changeDue).toLocaleString()}</span>
+                            <div className="bg-slate-900 text-white p-4 rounded-xl space-y-1">
+                               <div className="flex justify-between items-center text-[9px] font-black uppercase text-slate-400">
+                                  <span>{isCustomOrder ? 'Balance Outstanding' : 'Change Due Back'}</span>
+                                  <span>KES {(isCustomOrder ? balanceRemaining : changeDue).toLocaleString()}</span>
+                               </div>
+                               {isCustomOrder && (
+                                  <div className="flex justify-between items-center text-xs font-black text-emerald-400 pt-1 border-t border-slate-800">
+                                     <span>Change Due to Client:</span>
+                                     <span>KES {changeDue.toLocaleString()}</span>
+                                  </div>
+                               )}
                             </div>
                          </div>
                       )}
@@ -812,6 +1662,169 @@ export default function KenstarPOS() {
              </div>
           </div>
         )}
+
+        {/* Modal for Balance Clearance & Pickup Completion */}
+        {activeCollectionOrder && (
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+            <div className="bg-white w-full max-w-lg rounded-3xl p-8 space-y-6 shadow-2xl animate-in zoom-in-95 duration-150">
+              <div className="flex justify-between items-center border-b pb-4">
+                <div>
+                  <h3 className="font-black text-sm uppercase text-slate-800 flex items-center gap-2">
+                    <CheckCircle2 className="text-emerald-600" size={18}/>
+                    Process Pickup & Clear Balance
+                  </h3>
+                  <p className="text-[10px] font-bold text-slate-400 mt-0.5">Order Ref: {activeCollectionOrder.payment_ref}</p>
+                </div>
+                <button onClick={() => setActiveCollectionOrder(null)} className="text-slate-400 hover:text-slate-800">
+                  <X size={18}/>
+                </button>
+              </div>
+
+              {/* Order Financial Summary Box */}
+              <div className="bg-slate-50 p-4 rounded-2xl border space-y-2 text-xs">
+                <div className="flex justify-between font-bold text-slate-600">
+                  <span>Grand Total:</span>
+                  <span>KES {activeCollectionOrder.total_amount?.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between font-bold text-slate-600">
+                  <span>Deposit Paid Previously:</span>
+                  <span>KES {(activeCollectionOrder.deposit_amount || 0).toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between font-black text-sm text-red-600 pt-2 border-t">
+                  <span>Balance Due Now:</span>
+                  <span>KES {(activeCollectionOrder.balance_amount || 0).toLocaleString()}</span>
+                </div>
+              </div>
+
+              {/* Payment Mode Selector */}
+              <div className="space-y-4">
+                <div>
+                  <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Collection Payment Tender</label>
+                  <select 
+                    className="w-full bg-slate-100 p-3 rounded-xl text-xs font-bold border outline-none"
+                    value={finalPaymentMode}
+                    onChange={(e: any) => setFinalPaymentMode(e.target.value)}
+                  >
+                    <option value="cash">Hard Cash Payout</option>
+                    <option value="mpesa">M-Pesa Direct Till / STK</option>
+                  </select>
+                </div>
+
+                <button
+                  onClick={async () => {
+                    setIsCollecting(true);
+                    try {
+                      const { error } = await supabase
+                        .from('sales')
+                        .update({
+                          collection_status: 'collected',
+                          balance_amount: 0
+                        })
+                        .eq('id', activeCollectionOrder.id);
+
+                      if (error) throw error;
+
+                      toast.success(`Order ${activeCollectionOrder.payment_ref} cleared and marked as collected!`);
+                      setActiveCollectionOrder(null);
+                      loadOrders();
+                    } catch (err: any) {
+                      toast.error(`Clearance failed: ${err.message}`);
+                    } finally {
+                      setIsCollecting(false);
+                    }
+                  }}
+                  disabled={isCollecting}
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase text-xs py-4 rounded-2xl transition-all shadow-md flex items-center justify-center gap-2"
+                >
+                  {isCollecting ? <Loader2 className="animate-spin" size={16}/> : <CheckCircle2 size={16}/>}
+                  Clear Balance & Complete Handover
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Modal for Cross-Branch Stock Transfer (Available for All Cashiers) */}
+        {transferModalOpen && (
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+            <div className="bg-white w-full max-w-md rounded-3xl p-8 space-y-6 shadow-2xl animate-in zoom-in-95 duration-150">
+              <div className="flex justify-between items-center border-b pb-4">
+                <h3 className="font-black text-sm uppercase text-slate-800 flex items-center gap-2">
+                  <ArrowRightLeft className="text-emerald-600" size={18}/>
+                  Cross-Branch Stock Transfer
+                </h3>
+                <button onClick={() => setTransferModalOpen(false)} className="text-slate-400 hover:text-slate-800">
+                  <X size={18}/>
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Selected Item Variant</label>
+                  <select 
+                    className="w-full bg-slate-100 p-3 rounded-xl text-xs font-bold border outline-none"
+                    value={selectedTransferItem?.id || ''}
+                    onChange={(e) => {
+                      const item = items.find(i => String(i.id) === e.target.value);
+                      setSelectedTransferItem(item);
+                    }}
+                  >
+                    <option value="">-- Choose Item Variant --</option>
+                    {items.map(i => (
+                      <option key={i.id} value={i.id}>
+                        {i.products?.name} ({i.size || 'STD'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Source Branch (Has Item)</label>
+                    <select 
+                      className="w-full bg-slate-100 p-3 rounded-xl text-xs font-bold border outline-none"
+                      value={transferFromBranch}
+                      onChange={(e) => setTransferFromBranch(e.target.value)}
+                    >
+                      <option value="stage">Stage Outlet</option>
+                      <option value="shop-315">Shop 315</option>
+                      <option value="store-172">Store 172</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Destination Branch (Current)</label>
+                    <input 
+                      disabled 
+                      className="w-full bg-slate-100 p-3 rounded-xl text-xs font-bold border text-slate-500 uppercase"
+                      value={currentTerminalShop}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Quantity to Transfer</label>
+                  <input 
+                    type="number"
+                    min={1}
+                    className="w-full bg-slate-100 p-3 rounded-xl text-xs font-bold border outline-none"
+                    value={transferQty}
+                    onChange={(e) => setTransferQty(parseInt(e.target.value) || 1)}
+                  />
+                </div>
+
+                <button
+                  onClick={handleExecuteInternalTransfer}
+                  disabled={isTransferring}
+                  className="w-full bg-slate-900 hover:bg-emerald-600 text-white font-black uppercase text-xs py-4 rounded-2xl transition-all shadow-md flex items-center justify-center gap-2"
+                >
+                  {isTransferring ? <Loader2 className="animate-spin" size={16}/> : <ArrowRightLeft size={16}/>}
+                  Confirm Cross-Branch Stock Transfer
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       </main>
     </div>
   );
