@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+// @ts-expect-error Next.js loads this stylesheet at runtime.
 import "./globals.css";
 import { Toaster } from 'sonner';
 
@@ -10,16 +11,13 @@ export const viewport: Viewport = {
   themeColor: "#007a43",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
-  viewportFit: "cover", 
+  viewportFit: "cover",
 };
 
 export const metadata: Metadata = {
   title: "Kenstar Ops | Uniforms ERP",
   description: "Official Attendance, Inventory, and Production Management for Kenstar Uniforms.",
   manifest: "/manifest.json",
-  // This prevents the internal terminal from showing up on Google search results
   robots: {
     index: false,
     follow: false,
@@ -43,15 +41,15 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body 
-        className={`${geistSans.variable} ${geistMono.variable} antialiased selection:bg-green-100`}
+      <body
+        className={`${geistSans.variable} ${geistMono.variable} antialiased selection:bg-green-100 overflow-x-hidden`}
         suppressHydrationWarning
       >
         {/* Redirect Logic: Forces home-screen icon users straight to the Terminal */}
         <script dangerouslySetInnerHTML={{ __html: `
           (function() {
             try {
-              const isStandalone = window.matchMedia('(display-mode: standalone)').matches 
+              const isStandalone = window.matchMedia('(display-mode: standalone)').matches
                                  || window.navigator.standalone === true;
               if (isStandalone && window.location.pathname === '/') {
                 window.location.replace('/terminal');
@@ -61,28 +59,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         ` }} />
 
         {children}
-        
+
         <Toaster position="top-center" richColors closeButton />
 
-        {/* Service Worker: Handles Offline Mode & Automatic Updates */}
+        {/* Service Worker: Registers once without forced reload loops */}
         <script dangerouslySetInnerHTML={{ __html: `
           if ('serviceWorker' in navigator) {
             window.addEventListener('load', function() {
-              navigator.serviceWorker.register('/sw.js').then(function(reg) {
-                console.log('Kenstar Uniforms SW Active');
-                
-                reg.onupdatefound = () => {
-                  const installingWorker = reg.installing;
-                  if (installingWorker) {
-                    installingWorker.onstatechange = () => {
-                      if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                        // Automatically refreshes the app when you push a new update to Vercel
-                        window.location.reload();
-                      }
-                    };
-                  }
-                };
-              }).catch(function(err) {
+              navigator.serviceWorker.register('/sw.js').catch(function(err) {
                 console.log('SW Error', err);
               });
             });
