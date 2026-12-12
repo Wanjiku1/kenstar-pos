@@ -187,5 +187,6 @@ export const printReceipt = (
       </body>
     </html>
   `);
-  receiptWindow.document.close();
+  receiptWindow.document.close();   
+  
 };
