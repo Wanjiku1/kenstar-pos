@@ -67,47 +67,54 @@ export const printReceipt = (
             margin: 0 auto; 
             color: #000; 
             font-size: 13px;
-            font-weight: 600;
+            font-weight: 800;
             line-height: 1.35;
+            /* Slight stroke makes text thicker and darker on thermal paper */
+            -webkit-text-stroke: 0.35px #000;
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
             word-wrap: break-word;
             overflow-wrap: anywhere;
           }
           .center { text-align: center; }
-          .hr { border-top: 1px dashed #000; margin: 7px 0; }
-          .bold { font-weight: 700; }
-          .flex-between { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+          .hr { border-top: 2px dashed #000; margin: 7px 0; }
+          .bold { font-weight: 900; }
+          .flex-between { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-weight: 900; }
           .flex-between > span:last-child { text-align: right; white-space: nowrap; }
 
+          /* Big logo */
           .logo-header { text-align: center; margin-bottom: 4px; padding-top: 2px; }
           .logo { 
-            width: 100px; 
+            width: 100%; 
+            max-width: 66mm;
             height: auto; 
-            max-height: 80px;
+            max-height: none;
             object-fit: contain; 
-            margin: 0 auto 4px auto; 
+            margin: 0 auto 6px auto; 
             display: block;
           }
-          .calligraphy { font-size: 12px; font-style: italic; margin-bottom: 2px; }
-          .shop-name { font-size: 18px; font-weight: 700; letter-spacing: 0; }
-          .shop-line { font-size: 12px; }
+          /* Home of Quality now bold */
+          .calligraphy { font-size: 15px; font-style: italic; font-weight: 900; margin-bottom: 3px; -webkit-text-stroke: 0.5px #000; }
+          .shop-name { font-size: 20px; font-weight: 900; letter-spacing: 0; -webkit-text-stroke: 0.5px #000; }
+          /* Shop locations bold and larger */
+          .shop-line { font-size: 13px; font-weight: 900; }
 
-          .title { font-size: 14px; font-weight: 700; }
+          .title { font-size: 15px; font-weight: 900; }
 
-          .production-box { border: 1px solid #000; padding: 6px; margin: 8px 0; font-size: 12px; }
+          .production-box { border: 2px solid #000; padding: 6px; margin: 8px 0; font-size: 13px; font-weight: 900; }
 
-          .item-row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 13px; margin-top: 6px; font-weight: 700; }
+          /* Items bold and very visible */
+          .item-row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 14px; margin-top: 6px; font-weight: 900; }
           .item-name { flex: 1; }
           .item-amt { white-space: nowrap; text-align: right; }
-          .item-sub { font-size: 12px; margin-bottom: 2px; color: #000; }
+          .item-sub { font-size: 13px; margin-bottom: 2px; color: #000; font-weight: 900; }
 
-          .totals { font-size: 13px; }
-          .total-row { font-size: 16px; font-weight: 700; margin: 4px 0; }
-          .balance-row { color: #000; font-weight: 700; border: 1px solid #000; padding: 4px; margin-top: 4px; }
-          .mpesa-box { border: 1px solid #000; padding: 5px; text-align: center; font-size: 12px; margin-top: 6px; font-weight: 700; }
+          .totals { font-size: 14px; font-weight: 900; }
+          .total-row { font-size: 17px; font-weight: 900; margin: 4px 0; }
+          .balance-row { color: #000; font-weight: 900; border: 2px solid #000; padding: 4px; margin-top: 4px; }
+          .mpesa-box { border: 2px solid #000; padding: 5px; text-align: center; font-size: 13px; margin-top: 6px; font-weight: 900; }
 
-          .meta { font-size: 11px; font-weight: 600; }
+          .meta { font-size: 12px; font-weight: 900; }
         </style>
       </head>
       <body>
@@ -140,7 +147,7 @@ export const printReceipt = (
         <div class="totals">
           <div class="flex-between"><span>Sub Total</span><span>KES ${subTotal.toLocaleString()}</span></div>
           ${totalSavings > 0 ? `<div class="flex-between"><span>Discount</span><span>- KES ${totalSavings.toLocaleString()}</span></div>` : ''}
-          <div class="flex-between total-row" style="border-top: 1px solid #000; padding-top: 4px;">
+          <div class="flex-between total-row" style="border-top: 2px solid #000; padding-top: 4px;">
             <span>GRAND TOTAL</span><span>KES ${total.toLocaleString()}</span>
           </div>
           
@@ -174,8 +181,8 @@ export const printReceipt = (
 
         <div class="center" style="margin-top: 12px;">
           <div class="meta" style="margin-bottom: 4px;">No: ${saleNumber}</div>
-          <div class="bold" style="font-size: 13px;">Thank you for choosing Kenstar</div>
-          <div style="font-size: 14px; font-weight: 700; margin-top: 3px; border-top: 1px solid #000; display: inline-block; padding-top: 2px;">KARIBU TENA</div>
+          <div class="bold" style="font-size: 14px;">Thank you for choosing Kenstar</div>
+          <div style="font-size: 15px; font-weight: 900; margin-top: 3px; border-top: 2px solid #000; display: inline-block; padding-top: 2px;">KARIBU TENA</div>
         </div>
 
         <script>
