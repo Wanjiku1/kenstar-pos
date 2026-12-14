@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 // @ts-expect-error Next.js loads this stylesheet at runtime.
 import "./globals.css";
-import { Toaster } from 'sonner';
+import { Toaster } from "sonner";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
@@ -17,7 +17,6 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   title: "Kenstar Ops | Uniforms ERP",
   description: "Official Attendance, Inventory, and Production Management for Kenstar Uniforms.",
-  manifest: "/manifest.json",
   robots: {
     index: false,
     follow: false,
@@ -46,7 +45,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         suppressHydrationWarning
       >
         {/* Redirect Logic: Forces home-screen icon users straight to the Terminal */}
-        <script dangerouslySetInnerHTML={{ __html: `
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
           (function() {
             try {
               const isStandalone = window.matchMedia('(display-mode: standalone)').matches
@@ -56,14 +57,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               }
             } catch (e) { console.error(e); }
           })();
-        ` }} />
+        `,
+          }}
+        />
 
         {children}
 
         <Toaster position="top-center" richColors closeButton />
 
         {/* Service Worker: Registers once without forced reload loops */}
-        <script dangerouslySetInnerHTML={{ __html: `
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
           if ('serviceWorker' in navigator) {
             window.addEventListener('load', function() {
               navigator.serviceWorker.register('/sw.js').catch(function(err) {
@@ -71,7 +76,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               });
             });
           }
-        ` }} />
+        `,
+          }}
+        />
       </body>
     </html>
   );
