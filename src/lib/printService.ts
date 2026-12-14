@@ -78,28 +78,25 @@ export const printReceipt = (
           .bold { font-weight: 700; }
           .flex-between { display: flex; justify-content: space-between; gap: 6px; }
           
-          /* Full-Width Logo & Tight Slogan Spacing */
+          /* Logo & Tight Slogan Placement */
           .logo-header {
             text-align: center;
             margin-bottom: 4px;
             padding-top: 0;
-            line-height: 0;
           }
           .logo { 
-            width: 175px; 
+            width: 235px; 
             height: auto; 
             object-fit: contain; 
-            margin: 6px auto 8px auto; 
+            margin: 0 auto 2px auto; 
             display: block;
-            transform: scale(1.35);
-            transform-origin: center center;
           }
           .slogan {
             font-size: 14px;
             font-style: italic;
             font-weight: 700;
             line-height: 1.15;
-            margin: 8px 0 3px 0;
+            margin: -18px 0 3px 0;
             letter-spacing: 0.2px;
           }
 

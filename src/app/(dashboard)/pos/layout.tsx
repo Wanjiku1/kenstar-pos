@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Kenstar POS | Checkout Terminal",
-  description: "Standalone Point of Sale terminal for Kenstar Uniforms.",
   manifest: "/pos/manifest.webmanifest",
   appleWebApp: {
     capable: true,
@@ -11,10 +10,6 @@ export const metadata: Metadata = {
   },
 };
 
-export default function PosLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function PosLayout({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
