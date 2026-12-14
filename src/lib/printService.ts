@@ -12,6 +12,7 @@ export const printReceipt = (
     return;
   }
 
+  // Replace with your hosted image URL (e.g. Supabase bucket or /kenstar-logo.png) if preferred
   const logoUrl = "https://usuncgqfmawjsqwerala.supabase.co/storage/v1/object/public/assets/Kenstar%20uniform_prev_ui.png";
   const saleNumber = saleData.id ? `ID-${saleData.id.slice(0, 8)}` : `S${Date.now().toString().slice(-10)}`;
   
@@ -60,13 +61,13 @@ export const printReceipt = (
         <meta charset="utf-8" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-        <link href="https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,400;0,500;0,700;0,900;1,500&display=swap" rel="stylesheet" />
+        <link href="https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,400;0,500;0,700;0,900;1,500;1,700&display=swap" rel="stylesheet" />
         <style>
           @page { size: 80mm auto; margin: 0; }
           body { 
             font-family: 'Roboto', Arial, Helvetica, sans-serif; 
             width: 72mm; 
-            padding: 3mm; 
+            padding: 2.5mm; 
             margin: 0 auto; 
             color: #000; 
             font-size: 12.5px;
@@ -78,25 +79,27 @@ export const printReceipt = (
           .bold { font-weight: 700; }
           .flex-between { display: flex; justify-content: space-between; gap: 6px; }
           
-          /* Enlarged Header Logo & Branding */
+          /* Full-Width Logo & Restored Slogan */
           .logo-header {
             text-align: center;
-            margin-bottom: 6px;
+            margin-bottom: 5px;
             padding-top: 2px;
           }
           .logo { 
-            width: 120px; 
+            width: 100%; 
+            max-width: 255px;
             height: auto; 
-            max-height: 92px;
+            max-height: 105px;
             object-fit: contain; 
-            margin: 0 auto 6px auto; 
+            margin: 0 auto 4px auto; 
             display: block;
           }
-          .calligraphy {
-            font-size: 11px;
+          .slogan {
+            font-size: 14px;
             font-style: italic;
-            font-weight: 500;
-            margin-bottom: 3px;
+            font-weight: 700;
+            margin: 2px 0 4px 0;
+            letter-spacing: 0.2px;
           }
 
           .production-box { border: 1.5px solid #000; padding: 7px; margin: 8px 0; font-size: 11.5px; line-height: 1.35; }
@@ -108,9 +111,8 @@ export const printReceipt = (
       <body>
         <!-- Header -->
         <div class="logo-header">
-          <img src="${logoUrl}" class="logo" alt="Kenstar Logo" />
-          <div class="calligraphy">Home of Quality</div>
-          <div class="bold" style="font-size: 16.5px; font-weight: 900; letter-spacing: 0.2px;">KENSTAR UNIFORMS</div>
+          <img src="${logoUrl}" class="logo" alt="Kenstar Uniforms Logo" />
+          <div class="slogan">Home of Quality</div>
           <div style="font-size: 11px; margin-top: 2px;">UMOJA 1 MARKET, STALL 315/314</div>
           <div style="font-size: 11px;">KENSTAR UNIFORMS STAGE SHOP, OPP COOPERATIVE BANK UMOJA</div>
           <div style="font-size: 11.5px; font-weight: 700; margin-top: 2px;">TEL: 0722 876 112 / 0714 950 573</div>
