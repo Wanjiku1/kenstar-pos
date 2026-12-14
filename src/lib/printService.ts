@@ -12,8 +12,7 @@ export const printReceipt = (
     return;
   }
 
-  // Replace with your hosted image URL (e.g. Supabase bucket or /kenstar-logo.png) if preferred
-  const logoUrl = "https://usuncgqfmawjsqwerala.supabase.co/storage/v1/object/public/assets/Kenstar%20uniform_prev_ui.png";
+  const logoUrl = "/icon-192.png";
   const saleNumber = saleData.id ? `ID-${saleData.id.slice(0, 8)}` : `S${Date.now().toString().slice(-10)}`;
   
   const subTotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
@@ -67,7 +66,7 @@ export const printReceipt = (
           body { 
             font-family: 'Roboto', Arial, Helvetica, sans-serif; 
             width: 72mm; 
-            padding: 2.5mm; 
+            padding: 2mm; 
             margin: 0 auto; 
             color: #000; 
             font-size: 12.5px;
@@ -79,26 +78,28 @@ export const printReceipt = (
           .bold { font-weight: 700; }
           .flex-between { display: flex; justify-content: space-between; gap: 6px; }
           
-          /* Full-Width Logo & Restored Slogan */
+          /* Full-Width Logo & Tight Slogan Spacing */
           .logo-header {
             text-align: center;
-            margin-bottom: 5px;
-            padding-top: 2px;
+            margin-bottom: 4px;
+            padding-top: 0;
+            line-height: 0;
           }
           .logo { 
-            width: 100%; 
-            max-width: 255px;
+            width: 175px; 
             height: auto; 
-            max-height: 105px;
             object-fit: contain; 
-            margin: 0 auto 4px auto; 
+            margin: 6px auto 8px auto; 
             display: block;
+            transform: scale(1.35);
+            transform-origin: center center;
           }
           .slogan {
             font-size: 14px;
             font-style: italic;
             font-weight: 700;
-            margin: 2px 0 4px 0;
+            line-height: 1.15;
+            margin: 8px 0 3px 0;
             letter-spacing: 0.2px;
           }
 
@@ -113,9 +114,9 @@ export const printReceipt = (
         <div class="logo-header">
           <img src="${logoUrl}" class="logo" alt="Kenstar Uniforms Logo" />
           <div class="slogan">Home of Quality</div>
-          <div style="font-size: 11px; margin-top: 2px;">UMOJA 1 MARKET, STALL 315/314</div>
-          <div style="font-size: 11px;">KENSTAR UNIFORMS STAGE SHOP, OPP COOPERATIVE BANK UMOJA</div>
-          <div style="font-size: 11.5px; font-weight: 700; margin-top: 2px;">TEL: 0722 876 112 / 0714 950 573</div>
+          <div style="font-size: 11px; line-height: 1.3; margin-top: 2px;">UMOJA 1 MARKET, STALL 315/314</div>
+          <div style="font-size: 11px; line-height: 1.3;">KENSTAR UNIFORMS STAGE SHOP, OPP COOPERATIVE BANK UMOJA</div>
+          <div style="font-size: 11.5px; line-height: 1.3; font-weight: 700; margin-top: 2px;">TEL: 0722 876 112 / 0714 950 573</div>
         </div>
 
         <div class="hr"></div>
@@ -189,6 +190,5 @@ export const printReceipt = (
       </body>
     </html>
   `);
-  receiptWindow.document.close();   
-  
+  receiptWindow.document.close();
 };
