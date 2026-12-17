@@ -233,7 +233,7 @@ export default function KenstarPOS() {
       }
     };
     fetchStaffRights();
-  }, [staffId]);
+  }, [staffId, currentTerminalShop]);
 
   const loadData = useCallback(async () => {
     setIsLoadingCatalog(true);
@@ -323,27 +323,6 @@ export default function KenstarPOS() {
     }
 
     return order.collection_status || 'to_collect';
-  };
-
-  // --- BARCODE / SKU SCANNING HANDLER ---
-  const handleBarcodeScan = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!barcodeInput.trim()) return;
-
-    const query = barcodeInput.trim().toLowerCase();
-    const matched = items.find(i => 
-      (i.sku && i.sku.toLowerCase() === query) ||
-      (i.barcode && i.barcode.toLowerCase() === query) ||
-      (i.products?.name && i.products.name.toLowerCase().includes(query))
-    );
-
-    if (matched) {
-      addToCart(matched);
-      toast.success(`Scanned: ${matched.products?.name || matched.sku}`);
-      setBarcodeInput('');
-    } else {
-      toast.error(`No inventory match found for barcode/SKU: ${barcodeInput}`);
-    }
   };
 
   // --- CROSS-BRANCH STOCK TRANSFER ---
@@ -465,7 +444,7 @@ export default function KenstarPOS() {
     }
   };
 
-  const addToCart = (item: any) => {
+  const addToCart = useCallback((item: any) => {
     const availableStock = getBranchStock(item, currentTerminalShop);
 
     if (!item.products?.name?.includes('[C]') && availableStock <= 0) {
@@ -487,6 +466,27 @@ export default function KenstarPOS() {
       }
       return [...prev, { ...item, cartId: Date.now(), quantity: 1, price: item.price || item.unit_price || 0 }];
     });
+  }, [currentTerminalShop, getBranchStock]);
+
+  // --- BARCODE / SKU SCANNING HANDLER ---
+  const handleBarcodeScan = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!barcodeInput.trim()) return;
+
+    const query = barcodeInput.trim().toLowerCase();
+    const matched = items.find(i => 
+      (i.sku && i.sku.toLowerCase() === query) ||
+      (i.barcode && i.barcode.toLowerCase() === query) ||
+      (i.products?.name && i.products.name.toLowerCase().includes(query))
+    );
+
+    if (matched) {
+      addToCart(matched);
+      toast.success(`Scanned: ${matched.products?.name || matched.sku}`);
+      setBarcodeInput('');
+    } else {
+      toast.error(`No inventory match found for barcode/SKU: ${barcodeInput}`);
+    }
   };
 
   const handleHoldSale = () => {
@@ -542,7 +542,7 @@ export default function KenstarPOS() {
     }
   };
 
-  const finalizeTransaction = async (confirmedSaleData: any) => {
+  const finalizeTransaction = useCallback(async (confirmedSaleData: any) => {
     try {
       const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
       const shopArg = (currentTerminalShop === 'shop-315' || currentTerminalShop === '315') ? '315' : 'Stage';
@@ -603,7 +603,7 @@ export default function KenstarPOS() {
       console.error(e);
       setIsProcessing(false);
     }
-  };
+  }, [cart, currentTerminalShop, getBranchStock, getNumericBranchId, loadData, loadOrders, staffId, total]);
 
   const processSaleInDB = useCallback(async (paymentRef: string, method: 'cash' | 'mpesa' | 'split') => {
     if (!staffId) throw new Error("Cashier Staff Identity Token Configuration required");
@@ -1637,8 +1637,18 @@ export default function KenstarPOS() {
                           </span>
 
                           <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => { setSelectedStockInItem(item); setStockInModalOpen(true); }}
+                              className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 p-2 rounded-xl transition-all"
+                              title="Add Stock for this Item"
+                            >
+                              <PackagePlus size={14}/>
+                            </button>
+
                             {isOutLocally && (
                               <button 
+                                type="button"
                                 onClick={() => { setSelectedTransferItem(item); setTransferModalOpen(true); }}
                                 className="bg-amber-100 hover:bg-amber-200 text-amber-800 p-2 rounded-xl transition-all"
                                 title="Transfer Stock from another branch"
@@ -1646,9 +1656,12 @@ export default function KenstarPOS() {
                                 <ArrowRightLeft size={14}/>
                               </button>
                             )}
+
                             <button 
+                              type="button"
                               onClick={() => addToCart(item)} 
                               className="bg-slate-900 text-white p-2 rounded-xl hover:bg-emerald-600 transition-colors"
+                              title="Add to Basket"
                             >
                               <Plus size={14}/>
                             </button>
