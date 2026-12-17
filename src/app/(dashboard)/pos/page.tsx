@@ -5,17 +5,23 @@ import { supabase } from "@/lib/supabase";
 import { 
   ShoppingCart, X, Plus, Trash2, Search, ArrowLeft, User,
   Box, Printer, Ruler, Clock, 
-  ShieldCheck, Layers, ClipboardList, AlertTriangle, Truck, Package, Image as ImageIcon, CheckCircle2, RotateCcw, Store, ShoppingBag, Loader2, ArrowRightLeft, Download, ScanBarcode, DollarSign, ShieldAlert
+  ShieldCheck, Layers, ClipboardList, AlertTriangle, Truck, Package, Image as ImageIcon, CheckCircle2, RotateCcw, Store, ShoppingBag, Loader2, ArrowRightLeft, Download, ScanBarcode, DollarSign, ShieldAlert, PackagePlus
 } from "lucide-react";
 import { toast } from 'sonner';
 import { printReceipt } from "@/lib/printService";
+import { runWithFreshSession } from "@/lib/supabaseWithRetry";
+import { QuickStockInModal } from "@/components/pos/QuickStockInModal";
 
 export default function KenstarPOS() {
   // Navigation / Workspace Tabs
   const [activeTab, setActiveTab] = useState<'pos' | 'orders' | 'stock' | 'refunds'>('pos');
   const [currentScreen, setCurrentScreen] = useState<'catalog' | 'checkout'>('catalog');
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
-  
+
+  // Quick Stock-In Modal State
+  const [stockInModalOpen, setStockInModalOpen] = useState(false);
+  const [selectedStockInItem, setSelectedStockInItem] = useState<any>(null);
+
   // Terminal Shop Configuration ('shop-315', 'stage', 'store-172')
   const [currentTerminalShop, setCurrentTerminalShop] = useState<string>('shop-315');
 
@@ -59,11 +65,13 @@ export default function KenstarPOS() {
   // Form Inputs & Cashier Matrix
   const [staffId, setStaffId] = useState('');
   const [staffRights, setStaffRights] = useState<any>(null);
-  const [paymentMode, setPaymentMode] = useState<'cash' | 'mpesa'>('cash');
+  const [paymentMode, setPaymentMode] = useState<'cash' | 'mpesa' | 'split'>('cash');
   const [mpesaGatewayMode, setMpesaGatewayMode] = useState<'stk' | 'till_listener'>('stk');
   const [customerPhone, setCustomerPhone] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
   const [depositAmount, setDepositAmount] = useState('');
+  const [splitCashAmount, setSplitCashAmount] = useState('');
+  const [splitMpesaAmount, setSplitMpesaAmount] = useState('');
   const [discount, setDiscount] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [pollingStatus, setPollingStatus] = useState<'idle' | 'waiting_stk' | 'listening_till'>('idle');
@@ -77,7 +85,7 @@ export default function KenstarPOS() {
   const [materialSearchQuery, setMaterialSearchQuery] = useState('');
   const [selectedMaterialId, setSelectedMaterialId] = useState('');
   const [requiresProcurement, setRequiresProcurement] = useState(false);
-  
+
   // Custom Material Creation Fallback
   const [isNewMaterialFallback, setIsNewMaterialFallback] = useState(false);
   const [fallbackMaterialName, setFallbackMaterialName] = useState('');
@@ -100,7 +108,7 @@ export default function KenstarPOS() {
   }, [staffRights]);
 
   const assignedBranch = staffRights?.assigned_branch_id || staffRights?.branch_id || null;
-  
+
   const canAccessPOS = !staffRights || staffRights.can_access_pos !== false || isManagerOrAdmin;
   const canTrackOrders = staffRights ? (staffRights.can_track_orders === true || isManagerOrAdmin) : true;
   const canAccessStock = staffRights ? (staffRights.can_access_inventory === true || isManagerOrAdmin) : true;
@@ -113,14 +121,19 @@ export default function KenstarPOS() {
   const subtotal = useMemo(() => cart.reduce((acc, i) => acc + (i.price * i.quantity), 0), [cart]);
   const total = useMemo(() => subtotal - discount, [subtotal, discount]);
   const totalCartCount = useMemo(() => cart.reduce((acc, i) => acc + i.quantity, 0), [cart]);
-  
+
   const currentCashTendered = parseFloat(amountPaid) || 0;
   const specifiedDeposit = isCustomOrder ? (parseFloat(depositAmount) || total) : total;
-  
+
   const balanceRemaining = isCustomOrder ? Math.max(0, total - specifiedDeposit) : 0;
   const changeDue = isCustomOrder 
     ? Math.max(0, currentCashTendered - specifiedDeposit) 
     : Math.max(0, currentCashTendered - total);
+
+  const numericSplitCash = parseFloat(splitCashAmount) || 0;
+  const numericSplitMpesa = parseFloat(splitMpesaAmount) || 0;
+  const splitTotalPaid = numericSplitCash + numericSplitMpesa;
+  const splitRemaining = Math.max(0, total - splitTotalPaid);
 
   const filteredMaterials = useMemo(() => {
     if (materialSearchQuery.trim() === "") return [];
@@ -297,29 +310,6 @@ export default function KenstarPOS() {
     };
   }, [currentTerminalShop, loadData, loadOrders, loadSalesForRefunds]);
 
-  // Global Keyboard Listener for Checkout
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (currentScreen === 'checkout' && e.key === 'Enter') {
-        e.preventDefault();
-        triggerSubmitFlow();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentScreen, paymentMode, mpesaGatewayMode, staffId, total, amountPaid, depositAmount, customerPhone, productionDetails, selectedMaterialId, isNewMaterialFallback, fallbackMaterialName, pollingStatus]);
-
-  const triggerSubmitFlow = () => {
-    if (pollingStatus !== 'idle') return; 
-    if (paymentMode === 'cash') {
-      handleCashSale();
-    } else if (paymentMode === 'mpesa' && mpesaGatewayMode === 'stk') {
-      triggerMpesaPush();
-    } else if (paymentMode === 'mpesa' && mpesaGatewayMode === 'till_listener') {
-      startLiveTillListener();
-    }
-  };
-
   // Live Workshop Status Resolver
   const getLiveOrderStatus = (order: any) => {
     if (order.collection_status === 'collected') return 'collected';
@@ -371,23 +361,27 @@ export default function KenstarPOS() {
 
     setIsTransferring(true);
     try {
-      const { error: transferErr } = await supabase.from('stock_transfers').insert([{
-        variant_id: selectedTransferItem.id,
-        source_branch_id: sourceBranchId,
-        destination_branch_id: destBranchId,
-        quantity: Number(transferQty),
-        transferred_by: staffId || 'CASHIER',
-        status: 'completed'
-      }]);
+      const { error: transferErr } = await runWithFreshSession(() =>
+        supabase.from('stock_transfers').insert([{
+          variant_id: selectedTransferItem.id,
+          source_branch_id: sourceBranchId,
+          destination_branch_id: destBranchId,
+          quantity: Number(transferQty),
+          transferred_by: staffId || 'CASHIER',
+          status: 'completed'
+        }])
+      );
 
       if (transferErr) throw transferErr;
 
-      const { error: rpcErr } = await supabase.rpc('execute_branch_stock_transfer', {
-        p_variant_id: selectedTransferItem.id,
-        p_from_branch: sourceBranchId,
-        p_to_branch: destBranchId,
-        p_qty: Number(transferQty)
-      });
+      const { error: rpcErr } = await runWithFreshSession(() =>
+        supabase.rpc('execute_branch_stock_transfer', {
+          p_variant_id: selectedTransferItem.id,
+          p_from_branch: sourceBranchId,
+          p_to_branch: destBranchId,
+          p_qty: Number(transferQty)
+        })
+      );
 
       if (rpcErr) throw rpcErr;
 
@@ -412,11 +406,13 @@ export default function KenstarPOS() {
 
     setIsProcessingRefund(true);
     try {
-      const { data: staffRecord, error: staffErr } = await supabase
-        .from('staff')
-        .select('*')
-        .or(`"Employee Id".ilike.${cleanToken},email.ilike.${cleanToken}`)
-        .single();
+      const { data: staffRecord, error: staffErr } = await runWithFreshSession(() =>
+        supabase
+          .from('staff')
+          .select('*')
+          .or(`"Employee Id".ilike.${cleanToken},email.ilike.${cleanToken}`)
+          .single()
+      );
 
       if (staffErr || !staffRecord) {
         throw new Error(`Staff ID token "${cleanToken}" was not found in the database registry.`);
@@ -432,25 +428,29 @@ export default function KenstarPOS() {
 
       const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
 
-      const { error: saleErr } = await supabase
-        .from('sales')
-        .update({
-          status: 'refunded',
-          refund_reason: refundReason,
-          refunded_by: cleanToken,
-          refunded_at: new Date().toISOString()
-        })
-        .eq('id', selectedSaleForRefund.id);
+      const { error: saleErr } = await runWithFreshSession(() =>
+        supabase
+          .from('sales')
+          .update({
+            status: 'refunded',
+            refund_reason: refundReason,
+            refunded_by: cleanToken,
+            refunded_at: new Date().toISOString()
+          })
+          .eq('id', selectedSaleForRefund.id)
+      );
 
       if (saleErr) throw saleErr;
 
-      await supabase.from('cashout_logs').insert([{
-        sale_id: selectedSaleForRefund.id,
-        amount: selectedSaleForRefund.total_amount,
-        authorized_by: cleanToken,
-        reason: refundReason,
-        branch_id: activeBranchNumericId
-      }]);
+      await runWithFreshSession(() =>
+        supabase.from('cashout_logs').insert([{
+          sale_id: selectedSaleForRefund.id,
+          amount: selectedSaleForRefund.total_amount,
+          authorized_by: cleanToken,
+          reason: refundReason,
+          branch_id: activeBranchNumericId
+        }])
+      );
 
       toast.success(`Refund of KES ${selectedSaleForRefund.total_amount.toLocaleString()} authorized successfully by (${cleanToken}).`);
       setSelectedSaleForRefund(null);
@@ -545,37 +545,45 @@ export default function KenstarPOS() {
   const finalizeTransaction = async (confirmedSaleData: any) => {
     try {
       const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
+      const shopArg = (currentTerminalShop === 'shop-315' || currentTerminalShop === '315') ? '315' : 'Stage';
 
-      for (const item of cart) {
-        if (item.id && !String(item.id).startsWith('custom_') && !item.item_name?.includes('[C]')) {
+      const stockTasks = cart
+        .filter(item => item.id && !String(item.id).startsWith('custom_') && !item.item_name?.includes('[C]'))
+        .map(async (item) => {
           const currentQty = getBranchStock(item, currentTerminalShop);
           const newQty = Math.max(0, currentQty - item.quantity);
 
-          await supabase
-            .from('branch_inventory')
-            .upsert({
-              branch_id: activeBranchNumericId,
+          await runWithFreshSession(() =>
+            supabase
+              .from('branch_inventory')
+              .upsert({
+                branch_id: activeBranchNumericId,
+                variant_id: item.id,
+                stock_quantity: newQty,
+                updated_at: new Date().toISOString()
+              }, { onConflict: 'branch_id,variant_id' })
+          );
+
+          await runWithFreshSession(() =>
+            supabase.rpc('deduct_pos_sale_stock', {
               variant_id: item.id,
-              stock_quantity: newQty,
-              updated_at: new Date().toISOString()
-            }, { onConflict: 'branch_id,variant_id' });
+              qty: item.quantity,
+              shop_name: shopArg
+            })
+          );
+        });
 
-          await supabase.rpc('deduct_pos_sale_stock', {
-            variant_id: item.id,
-            qty: item.quantity,
-            shop_name: (currentTerminalShop === 'shop-315' || currentTerminalShop === '315') ? '315' : 'Stage'
-          });
-        }
-      }
-
+      // Open receipt immediately without waiting on sequential DB stock loops
       printReceipt(confirmedSaleData, cart, total, staffId);
       toast.success(`POS Terminal Finished. Code: ${confirmedSaleData.payment_ref}`);
-      
+
       setCart([]);
       setCurrentScreen('catalog');
       setMobileCartOpen(false);
       setAmountPaid('');
       setDepositAmount('');
+      setSplitCashAmount('');
+      setSplitMpesaAmount('');
       setDiscount(0);
       setCustomerPhone('');
       setSelectedMaterialId('');
@@ -587,6 +595,8 @@ export default function KenstarPOS() {
       setMaterialImagePreview(null);
       setIsProcessing(false);
       setPollingStatus('idle');
+
+      await Promise.all(stockTasks);
       loadData();
       loadOrders();
     } catch (e) {
@@ -595,14 +605,16 @@ export default function KenstarPOS() {
     }
   };
 
-  const processSaleInDB = async (paymentRef: string, method: 'cash' | 'mpesa') => {
+  const processSaleInDB = useCallback(async (paymentRef: string, method: 'cash' | 'mpesa' | 'split') => {
     if (!staffId) throw new Error("Cashier Staff Identity Token Configuration required");
 
     let uploadedImageUrl = null;
     if (materialImageFile) {
       const fileExt = materialImageFile.name.split('.').pop();
       const fileName = `${Date.now()}_custom_material.${fileExt}`;
-      const { data: uploadData } = await supabase.storage.from('material_attachments').upload(fileName, materialImageFile);
+      const { data: uploadData } = await runWithFreshSession(() =>
+        supabase.storage.from('material_attachments').upload(fileName, materialImageFile)
+      );
       if (uploadData) {
         const { data: urlData } = supabase.storage.from('material_attachments').getPublicUrl(fileName);
         uploadedImageUrl = urlData?.publicUrl;
@@ -614,68 +626,99 @@ export default function KenstarPOS() {
       allocatedMaterial: isNewMaterialFallback ? `[NEW] ${fallbackMaterialName}` : (matchedMaterial ? matchedMaterial.name : 'None Specified'),
       allocatedMaterialId: isNewMaterialFallback ? 'NEW_SOURCED' : selectedMaterialId,
       procurementAlertSent: requiresProcurement,
-      attachmentUrl: uploadedImageUrl
+      attachmentUrl: uploadedImageUrl,
+      ...(method === 'split' ? { splitPayment: { cash: numericSplitCash, mpesa: numericSplitMpesa } } : {})
     };
 
     const activeBranchNumericId = getNumericBranchId(currentTerminalShop);
 
-    const { data: sale, error: saleError } = await supabase.from('sales').insert([{
-      payment_method: method,
-      total_amount: total,
-      deposit_amount: specifiedDeposit,
-      balance_amount: balanceRemaining,
-      payment_ref: paymentRef, 
-      processed_by: staffId,
-      shop: currentTerminalShop,
-      branch_id: activeBranchNumericId,
-      discount_amount: discount,
-      original_total: subtotal,
-      is_custom_order: isCustomOrder,
-      collection_status: isCustomOrder ? 'to_collect' : 'ready',
-      collection_date: productionDetails.collectionDate || null,
-      production_specs: isCustomOrder ? JSON.stringify(combinedSpecs) : null
-    }]).select().single();
+    const { data: sale, error: saleError } = await runWithFreshSession(() =>
+      supabase.from('sales').insert([{
+        payment_method: method,
+        total_amount: total,
+        deposit_amount: specifiedDeposit,
+        balance_amount: balanceRemaining,
+        payment_ref: method === 'split'
+          ? `SPLIT(CASH:${numericSplitCash}|MPESA:${numericSplitMpesa})_${paymentRef}`
+          : paymentRef,
+        processed_by: staffId,
+        shop: currentTerminalShop,
+        branch_id: activeBranchNumericId,
+        discount_amount: discount,
+        original_total: subtotal,
+        is_custom_order: isCustomOrder,
+        collection_status: isCustomOrder ? 'to_collect' : 'ready',
+        collection_date: productionDetails.collectionDate || null,
+        production_specs: (isCustomOrder || method === 'split') ? JSON.stringify(combinedSpecs) : null
+      }]).select().single()
+    );
 
     if (saleError) throw saleError;
 
     for (const item of cart) {
       const itemName = item.products?.name || item.item_name || 'Item';
-      const { data: sItem } = await supabase.from('sale_items').insert([{
-        sale_id: sale.id,
-        variant_id: String(item.id).startsWith('custom_') ? null : item.id,
-        quantity: item.quantity,
-        unit_price: item.price,
-        item_name: itemName,
-        branch_id: activeBranchNumericId
-      }]).select().single();
+      const { data: sItem } = await runWithFreshSession(() =>
+        supabase.from('sale_items').insert([{
+          sale_id: sale.id,
+          variant_id: String(item.id).startsWith('custom_') ? null : item.id,
+          quantity: item.quantity,
+          unit_price: item.price,
+          item_name: itemName,
+          branch_id: activeBranchNumericId
+        }]).select().single()
+      );
 
       if (sItem && itemName.includes('[C]')) {
-        await supabase.from('production_tasks').insert([{
-          sale_item_id: sItem.id,
-          status: requiresProcurement ? 'awaiting_materials' : 'pending',
-          department: 'workshop',
-          branch_id: activeBranchNumericId,
-          estimated_collection_date: productionDetails.collectionDate,
-          measurements: { detail: productionDetails.measurements }
-        }]);
+        await runWithFreshSession(() =>
+          supabase.from('production_tasks').insert([{
+            sale_item_id: sItem.id,
+            status: requiresProcurement ? 'awaiting_materials' : 'pending',
+            department: 'workshop',
+            branch_id: activeBranchNumericId,
+            estimated_collection_date: productionDetails.collectionDate,
+            measurements: { detail: productionDetails.measurements }
+          }])
+        );
 
         if (requiresProcurement) {
-          await supabase.from('procurement_requests').insert([{
-            material_id: isNewMaterialFallback ? null : matchedMaterial?.id,
-            custom_material_name: isNewMaterialFallback ? fallbackMaterialName : null,
-            requested_by: staffId,
-            status: 'pending',
-            branch_id: activeBranchNumericId,
-            quantity_needed: 10, 
-            notes: `Auto-generated procurement task. Customer line: ${productionDetails.customerContact}.`
-          }]);
+          await runWithFreshSession(() =>
+            supabase.from('procurement_requests').insert([{
+              material_id: isNewMaterialFallback ? null : matchedMaterial?.id,
+              custom_material_name: isNewMaterialFallback ? fallbackMaterialName : null,
+              requested_by: staffId,
+              status: 'pending',
+              branch_id: activeBranchNumericId,
+              quantity_needed: 10, 
+              notes: `Auto-generated procurement task. Customer line: ${productionDetails.customerContact}.`
+            }])
+          );
         }
       }
     }
     return sale;
-  };
+  }, [
+    staffId,
+    materialImageFile,
+    productionDetails,
+    isNewMaterialFallback,
+    fallbackMaterialName,
+    matchedMaterial,
+    selectedMaterialId,
+    requiresProcurement,
+    numericSplitCash,
+    numericSplitMpesa,
+    getNumericBranchId,
+    currentTerminalShop,
+    total,
+    specifiedDeposit,
+    balanceRemaining,
+    discount,
+    subtotal,
+    isCustomOrder,
+    cart
+  ]);
 
-  const handleCashSale = async () => {
+  const handleCashSale = useCallback(async () => {
     if (!staffId) return toast.error("Please enter a valid cashier ID token");
     if (isCustomOrder && !productionDetails.collectionDate) return toast.error("Target delivery deadline tracking date is required");
     if (isCustomOrder && !selectedMaterialId && !isNewMaterialFallback) return toast.error("Please match a fabric or configure a missing raw log profile description");
@@ -696,7 +739,19 @@ export default function KenstarPOS() {
       setIsProcessing(false);
       toast.error(err.message);
     }
-  };
+  }, [
+    staffId,
+    isCustomOrder,
+    productionDetails.collectionDate,
+    selectedMaterialId,
+    isNewMaterialFallback,
+    currentCashTendered,
+    specifiedDeposit,
+    total,
+    processSaleInDB,
+    finalizeTransaction,
+    changeDue
+  ]);
 
   const handleCancelGatewayPolling = () => {
     if (activeIntervalRef.current) {
@@ -708,43 +763,12 @@ export default function KenstarPOS() {
     toast.error("M-Pesa validation monitoring stream disconnected successfully.");
   };
 
-  const triggerMpesaPush = async () => {
-    if (!staffId) return toast.error("Cashier Staff verification required");
-    if (!customerPhone) return toast.error("Target payload transmission phone number is empty");
-
-    setIsProcessing(true);
-    const toastId = toast.loading("Broadcasting prompt messaging stack to Safaricom endpoint...");
-    try {
-      const targetAmount = specifiedDeposit;
-      const res = await fetch('/api/stkpush', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          amount: Math.round(targetAmount), 
-          phone: customerPhone.replace(/^0/, '254'), 
-          branch_id: getNumericBranchId(currentTerminalShop) 
-        })
-      });
-      const mpesaData = await res.json();
-
-      if (mpesaData.ResponseCode === "0") {
-        const sale = await processSaleInDB(mpesaData.CheckoutRequestID, 'mpesa');
-        toast.success("STK push broadcast complete. Awaiting validation loop...", { id: toastId });
-        setPollingStatus('waiting_stk');
-        startPollingSTK(sale.id, mpesaData.CheckoutRequestID);
-      } else {
-        throw new Error(mpesaData.CustomerMessage);
-      }
-    } catch (e: any) {
-      setIsProcessing(false);
-      toast.error(e.message, { id: toastId });
-    }
-  };
-
-  const startPollingSTK = (saleId: string, checkoutID: string) => {
+  const startPollingSTK = useCallback((saleId: string, checkoutID: string) => {
     if (activeIntervalRef.current) clearInterval(activeIntervalRef.current);
     const interval = setInterval(async () => {
-      const { data: sale } = await supabase.from('sales').select('*').eq('id', saleId).single();
+      const { data: sale } = await runWithFreshSession(() =>
+        supabase.from('sales').select('*').eq('id', saleId).single()
+      );
       if (sale && sale.payment_ref !== checkoutID) {
         clearInterval(interval);
         activeIntervalRef.current = null;
@@ -761,28 +785,104 @@ export default function KenstarPOS() {
         setIsProcessing(false);
       }
     }, 90000);
-  };
+  }, [finalizeTransaction]);
 
-  const startLiveTillListener = async () => {
+  const triggerMpesaPush = useCallback(async () => {
+    if (!staffId) return toast.error("Cashier Staff verification required");
+    if (!customerPhone) return toast.error("Target payload transmission phone number is empty");
+    if (isCustomOrder && !productionDetails.collectionDate) return toast.error("Target delivery deadline tracking date is required");
+    if (isCustomOrder && !selectedMaterialId && !isNewMaterialFallback) return toast.error("Please match a fabric or configure a missing raw log profile description");
+
+    if (paymentMode === 'split') {
+      if (numericSplitCash <= 0 || numericSplitMpesa <= 0) {
+        return toast.error("Enter both Cash and M-Pesa split amounts.");
+      }
+      if (splitTotalPaid < total) {
+        return toast.error(`Split total (KES ${splitTotalPaid.toLocaleString()}) is less than sale total (KES ${total.toLocaleString()}).`);
+      }
+    }
+
+    setIsProcessing(true);
+    const toastId = toast.loading("Broadcasting prompt messaging stack to Safaricom endpoint...");
+    try {
+      const targetAmount = paymentMode === 'split' ? numericSplitMpesa : specifiedDeposit;
+      const res = await fetch('/api/stkpush', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          amount: Math.round(targetAmount), 
+          phone: customerPhone.replace(/^0/, '254'), 
+          branch_id: getNumericBranchId(currentTerminalShop) 
+        })
+      });
+      const mpesaData = await res.json();
+
+      if (mpesaData.ResponseCode === "0") {
+        const sale = await processSaleInDB(
+          mpesaData.CheckoutRequestID,
+          paymentMode === 'split' ? 'split' : 'mpesa'
+        );
+        toast.success("STK push broadcast complete. Awaiting validation loop...", { id: toastId });
+        setPollingStatus('waiting_stk');
+        startPollingSTK(sale.id, mpesaData.CheckoutRequestID);
+      } else {
+        throw new Error(mpesaData.CustomerMessage);
+      }
+    } catch (e: any) {
+      setIsProcessing(false);
+      toast.error(e.message, { id: toastId });
+    }
+  }, [
+    staffId,
+    customerPhone,
+    isCustomOrder,
+    productionDetails.collectionDate,
+    selectedMaterialId,
+    isNewMaterialFallback,
+    paymentMode,
+    numericSplitCash,
+    numericSplitMpesa,
+    splitTotalPaid,
+    total,
+    specifiedDeposit,
+    getNumericBranchId,
+    currentTerminalShop,
+    processSaleInDB,
+    startPollingSTK
+  ]);
+
+  const startLiveTillListener = useCallback(async () => {
     if (!staffId) return toast.error("Operator token authentication required");
     if (isCustomOrder && !productionDetails.collectionDate) return toast.error("Target collection calendar date tracking is required");
+    if (isCustomOrder && !selectedMaterialId && !isNewMaterialFallback) return toast.error("Please match a fabric or configure a missing raw log profile description");
 
-    const targetValue = specifiedDeposit;
+    if (paymentMode === 'split') {
+      if (numericSplitCash <= 0 || numericSplitMpesa <= 0) {
+        return toast.error("Enter both Cash and M-Pesa split amounts.");
+      }
+      if (splitTotalPaid < total) {
+        return toast.error(`Split total (KES ${splitTotalPaid.toLocaleString()}) is less than sale total (KES ${total.toLocaleString()}).`);
+      }
+    }
+
+    const targetValue = paymentMode === 'split' ? numericSplitMpesa : specifiedDeposit;
     if (targetValue <= 0) return toast.error("Invalid transaction total value setup processing failed");
 
     setIsProcessing(true);
     setPollingStatus('listening_till');
-    toast.info(`POS terminal listening for KES ${targetValue} payment received at Till...`);
+    toast.info(`POS terminal listening for KES ${targetValue.toLocaleString()} payment received at Till...`);
 
     if (activeIntervalRef.current) clearInterval(activeIntervalRef.current);
     const interval = setInterval(async () => {
-      const { data: receivedLogs } = await supabase
-        .from('mpesa_received_payments')
-        .select('*')
-        .eq('amount', targetValue)
-        .eq('is_matched', false)
-        .order('created_at', { ascending: false })
-        .limit(1);
+      const { data: receivedLogs } = await runWithFreshSession(() =>
+        supabase
+          .from('mpesa_received_payments')
+          .select('*')
+          .eq('amount', targetValue)
+          .eq('is_matched', false)
+          .order('created_at', { ascending: false })
+          .limit(1)
+      );
 
       if (receivedLogs && receivedLogs.length > 0) {
         const targetPaymentRow = receivedLogs[0];
@@ -790,8 +890,13 @@ export default function KenstarPOS() {
         activeIntervalRef.current = null;
         
         try {
-          await supabase.from('mpesa_received_payments').update({ is_matched: true }).eq('id', targetPaymentRow.id);
-          const sale = await processSaleInDB(targetPaymentRow.mpesa_code, 'mpesa');
+          await runWithFreshSession(() =>
+            supabase.from('mpesa_received_payments').update({ is_matched: true }).eq('id', targetPaymentRow.id)
+          );
+          const sale = await processSaleInDB(
+            targetPaymentRow.mpesa_code,
+            paymentMode === 'split' ? 'split' : 'mpesa'
+          );
           finalizeTransaction(sale);
         } catch (e: any) {
           setIsProcessing(false);
@@ -811,7 +916,57 @@ export default function KenstarPOS() {
         toast.error("Till listener check window expired.");
       }
     }, 120000);
-  };
+  }, [
+    staffId,
+    isCustomOrder,
+    productionDetails.collectionDate,
+    selectedMaterialId,
+    isNewMaterialFallback,
+    paymentMode,
+    numericSplitCash,
+    numericSplitMpesa,
+    splitTotalPaid,
+    total,
+    specifiedDeposit,
+    processSaleInDB,
+    finalizeTransaction
+  ]);
+
+  const triggerSubmitFlow = useCallback(() => {
+    if (pollingStatus !== 'idle') return; 
+    if (paymentMode === 'cash') {
+      handleCashSale();
+    } else if (paymentMode === 'mpesa' && mpesaGatewayMode === 'stk') {
+      triggerMpesaPush();
+    } else if (paymentMode === 'mpesa' && mpesaGatewayMode === 'till_listener') {
+      startLiveTillListener();
+    } else if (paymentMode === 'split') {
+      if (mpesaGatewayMode === 'stk') {
+        triggerMpesaPush();
+      } else {
+        startLiveTillListener();
+      }
+    }
+  }, [
+    pollingStatus,
+    paymentMode,
+    mpesaGatewayMode,
+    handleCashSale,
+    triggerMpesaPush,
+    startLiveTillListener
+  ]);
+
+  // Global Keyboard Listener for Checkout
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (currentScreen === 'checkout' && e.key === 'Enter') {
+        e.preventDefault();
+        triggerSubmitFlow();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [currentScreen, triggerSubmitFlow]);
 
   // Shared Basket Panel Content (used in desktop sidebar + mobile drawer)
   const renderBasketContent = () => (
@@ -1152,12 +1307,21 @@ export default function KenstarPOS() {
                   </h3>
                 </div>
 
-                <button 
-                  onClick={() => setTransferModalOpen(true)}
-                  className="flex items-center gap-1 text-[10px] font-black uppercase bg-slate-900 text-white px-3 py-1.5 rounded-xl hover:bg-emerald-600 transition-all"
-                >
-                  <ArrowRightLeft size={12}/> Branch Transfer
-                </button>
+                <div className="flex items-center gap-2">
+                  <button 
+                    onClick={() => { setSelectedStockInItem(null); setStockInModalOpen(true); }}
+                    className="flex items-center gap-1 text-[10px] font-black uppercase bg-emerald-600 text-white px-3 py-1.5 rounded-xl hover:bg-emerald-700 transition-all"
+                  >
+                    <PackagePlus size={12}/> Stock In
+                  </button>
+
+                  <button 
+                    onClick={() => setTransferModalOpen(true)}
+                    className="flex items-center gap-1 text-[10px] font-black uppercase bg-slate-900 text-white px-3 py-1.5 rounded-xl hover:bg-emerald-600 transition-all"
+                  >
+                    <ArrowRightLeft size={12}/> Branch Transfer
+                  </button>
+                </div>
               </div>
 
               <div className="divide-y overflow-y-auto flex-1">
@@ -1183,6 +1347,13 @@ export default function KenstarPOS() {
                             {shopStock} units
                           </span>
                         </div>
+                        <button 
+                          onClick={() => { setSelectedStockInItem(item); setStockInModalOpen(true); }}
+                          className="p-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs"
+                          title="Quick Stock In for this Item"
+                        >
+                          <PackagePlus size={14}/>
+                        </button>
                         <button 
                           onClick={() => { setSelectedTransferItem(item); setTransferModalOpen(true); }}
                           className="p-2 bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-700 rounded-lg text-xs"
@@ -1327,9 +1498,13 @@ export default function KenstarPOS() {
                                     value={order.collection_status || 'to_collect'}
                                     onChange={async (e) => {
                                       const nextStatus = e.target.value;
-                                      await supabase.from('sales').update({ collection_status: nextStatus }).eq('id', order.id);
+                                      await runWithFreshSession(() =>
+                                        supabase.from('sales').update({ collection_status: nextStatus }).eq('id', order.id)
+                                      );
                                       if (order.production_tasks && order.production_tasks.length > 0) {
-                                        await supabase.from('production_tasks').update({ status: nextStatus }).eq('id', order.production_tasks[0].id);
+                                        await runWithFreshSession(() =>
+                                          supabase.from('production_tasks').update({ status: nextStatus }).eq('id', order.production_tasks[0].id)
+                                        );
                                       }
                                       toast.success(`Status updated to: ${nextStatus.toUpperCase()}`);
                                       loadOrders();
@@ -1628,11 +1803,108 @@ export default function KenstarPOS() {
                    <div className="p-5 sm:p-6 bg-slate-50 rounded-3xl border space-y-4 shadow-sm">
                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Tender System Selector</label>
                       <div className="flex bg-slate-200 p-1 rounded-xl">
-                        <button onClick={() => setPaymentMode('cash')} className={`flex-1 py-2.5 rounded-lg text-[10px] font-black uppercase transition-all ${paymentMode === 'cash' ? 'bg-white shadow-sm text-emerald-600' : 'text-slate-400'}`}>Hard Cash</button>
-                        <button onClick={() => setPaymentMode('mpesa')} className={`flex-1 py-2.5 rounded-lg text-[10px] font-black uppercase transition-all ${paymentMode === 'mpesa' ? 'bg-white shadow-sm text-emerald-600' : 'text-slate-400'}`}>M-Pesa Multi-Gate</button>
+                        <button onClick={() => setPaymentMode('cash')} className={`flex-1 py-2.5 rounded-lg text-[10px] font-black uppercase transition-all ${paymentMode === 'cash' ? 'bg-white shadow-sm text-emerald-600' : 'text-slate-400'}`}>Cash</button>
+                        <button onClick={() => setPaymentMode('mpesa')} className={`flex-1 py-2.5 rounded-lg text-[10px] font-black uppercase transition-all ${paymentMode === 'mpesa' ? 'bg-white shadow-sm text-emerald-600' : 'text-slate-400'}`}>M-Pesa</button>
+                        <button
+                          onClick={() => {
+                            setPaymentMode('split');
+                            setSplitCashAmount('');
+                            setSplitMpesaAmount(String(total));
+                          }}
+                          className={`flex-1 py-2.5 rounded-lg text-[10px] font-black uppercase transition-all ${paymentMode === 'split' ? 'bg-white shadow-sm text-emerald-600' : 'text-slate-400'}`}
+                        >
+                          Split
+                        </button>
                       </div>
 
-                      {paymentMode === 'mpesa' ? (
+                      {paymentMode === 'split' ? (
+                        <div className="space-y-4 pt-2">
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <label className="text-[10px] font-black text-slate-400 uppercase mb-1 block">Cash Portion (KES)</label>
+                              <input
+                                type="number"
+                                placeholder="200"
+                                className="w-full bg-white p-3 rounded-xl font-black text-base text-center border outline-none focus:border-emerald-600"
+                                value={splitCashAmount}
+                                onChange={e => {
+                                  const cashVal = e.target.value;
+                                  setSplitCashAmount(cashVal);
+                                  const num = parseFloat(cashVal) || 0;
+                                  setSplitMpesaAmount(String(Math.max(0, total - num)));
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] font-black text-slate-400 uppercase mb-1 block">M-Pesa Portion (KES)</label>
+                              <input
+                                type="number"
+                                placeholder="600"
+                                className="w-full bg-white p-3 rounded-xl font-black text-base text-center border outline-none focus:border-emerald-600"
+                                value={splitMpesaAmount}
+                                onChange={e => setSplitMpesaAmount(e.target.value)}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="bg-slate-900 text-white p-3.5 rounded-xl flex justify-between items-center text-xs font-black">
+                            <span className="text-slate-400 uppercase text-[10px]">Split Remaining</span>
+                            <span className={splitRemaining > 0 ? 'text-red-400' : 'text-emerald-400'}>
+                              KES {splitRemaining.toLocaleString()}
+                            </span>
+                          </div>
+
+                          <div className="flex gap-2 bg-slate-200/60 p-1 rounded-lg">
+                            <button onClick={() => setMpesaGatewayMode('stk')} className={`flex-1 py-1.5 text-[9px] font-black uppercase rounded ${mpesaGatewayMode === 'stk' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>STK Push</button>
+                            <button onClick={() => setMpesaGatewayMode('till_listener')} className={`flex-1 py-1.5 text-[9px] font-black uppercase rounded ${mpesaGatewayMode === 'till_listener' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>Till Listener</button>
+                          </div>
+
+                          {mpesaGatewayMode === 'stk' ? (
+                            <div className="space-y-3">
+                              {pollingStatus === 'waiting_stk' ? (
+                                <div className="p-5 bg-amber-50 rounded-2xl border border-amber-200 text-center space-y-4">
+                                  <p className="font-black text-amber-800 text-[10px] tracking-widest uppercase animate-pulse">Awaiting Client PIN validation...</p>
+                                  <button onClick={handleCancelGatewayPolling} className="w-full bg-red-100 hover:bg-red-200 text-red-700 text-[10px] font-black uppercase py-2 rounded-xl flex items-center justify-center gap-1 transition-all">
+                                    <RotateCcw size={12}/> Cancel & Retry
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <input placeholder="Phone Line (07XXXXXXXX)" className="w-full bg-white p-3.5 rounded-xl font-black text-center text-base border outline-none focus:border-slate-900" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} />
+                                  <button
+                                    onClick={triggerMpesaPush}
+                                    disabled={isProcessing || splitRemaining > 0}
+                                    className="w-full bg-emerald-600 disabled:bg-slate-300 text-white py-3.5 rounded-xl font-black uppercase text-xs shadow-md tracking-wider"
+                                  >
+                                    Send KES {numericSplitMpesa.toLocaleString()} STK Push [Enter]
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              {pollingStatus === 'listening_till' ? (
+                                <div className="p-5 bg-emerald-50 rounded-2xl border border-emerald-200 text-center space-y-4">
+                                  <div className="flex justify-center text-emerald-600"><Clock className="animate-spin" size={24}/></div>
+                                  <p className="font-black text-emerald-800 text-[10px] tracking-wider uppercase">Listening to Till Payments...</p>
+                                  <p className="text-[11px] font-bold text-slate-500">Ask client to pay KES {numericSplitMpesa.toLocaleString()} to Till.</p>
+                                  <button onClick={handleCancelGatewayPolling} className="w-full bg-red-100 hover:bg-red-200 text-red-700 text-[10px] font-black uppercase py-2 rounded-xl flex items-center justify-center gap-1 transition-all">
+                                    <RotateCcw size={12}/> Abort Listener
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  onClick={startLiveTillListener}
+                                  disabled={isProcessing || splitRemaining > 0}
+                                  className="w-full bg-slate-900 disabled:bg-slate-300 hover:bg-emerald-600 text-white py-3.5 rounded-xl font-black uppercase text-xs shadow-md tracking-wider flex items-center justify-center gap-2 transition-all"
+                                >
+                                  <CheckCircle2 size={14}/> Listen for KES {numericSplitMpesa.toLocaleString()} Till [Enter]
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : paymentMode === 'mpesa' ? (
                          <div className="space-y-4 pt-2">
                             <div className="flex gap-2 bg-slate-200/60 p-1 rounded-lg">
                                <button onClick={() => setMpesaGatewayMode('stk')} className={`flex-1 py-1.5 text-[9px] font-black uppercase rounded ${mpesaGatewayMode === 'stk' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>STK Push</button>
@@ -1792,6 +2064,19 @@ export default function KenstarPOS() {
         )}
       </nav>
 
+      {/* Modal for Quick Stock-In */}
+      <QuickStockInModal
+        isOpen={stockInModalOpen}
+        onClose={() => { setStockInModalOpen(false); setSelectedStockInItem(null); }}
+        items={items}
+        initialItem={selectedStockInItem}
+        branchId={getNumericBranchId(currentTerminalShop)}
+        branchLabel={currentTerminalShop}
+        getBranchStock={getBranchStock}
+        staffId={staffId}
+        onStockUpdated={loadData}
+      />
+
       {/* Modal for Balance Clearance & Pickup Completion */}
       {activeCollectionOrder && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -1841,13 +2126,15 @@ export default function KenstarPOS() {
                 onClick={async () => {
                   setIsCollecting(true);
                   try {
-                    const { error } = await supabase
-                      .from('sales')
-                      .update({
-                        collection_status: 'collected',
-                        balance_amount: 0
-                      })
-                      .eq('id', activeCollectionOrder.id);
+                    const { error } = await runWithFreshSession(() =>
+                      supabase
+                        .from('sales')
+                        .update({
+                          collection_status: 'collected',
+                          balance_amount: 0
+                        })
+                        .eq('id', activeCollectionOrder.id)
+                    );
 
                     if (error) throw error;
 
